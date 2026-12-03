@@ -1,0 +1,2157 @@
+# -*- coding: utf-8 -*-
+"""
+小只芋 (Satoimo) Windows 桌面宠物 v3（粉丝向完整版）
+核心特性：
+- 3 套官方造型自由切换（天使猫猫 / 白蓝 X 纽扣猫耳兜帽 / 完整直双马尾冷酷枪女）+ 4 套互动立绘
+- B站直播间 (25252667) 实时开播监测 + 🔴 LIVE 徽章一键直达 + 10 点早播迟到大王彩蛋
+- 全屏游戏/视频自动隐身 + 鼠标穿透防误触 + Windows 系统托盘图标 + 开机自启
+- 分部位触摸互动（呆毛 / 猫耳 / 头侧小翅膀 / 脸颊 / 身体）+ 生日(7/5)与出道纪念日(12/24)彩蛋
+- 本地语音包系统（voices/ 文件夹支持自放 .mp3/.wav 切片）+ 轻柔内置提示音
+- 统一「提醒与专注中心」（番茄钟 + 自定义倒计时 + 定时喝水/久坐提醒）+ 小只芋桌面便签本
+- 每陪伴 1 分钟 +1 好感 + 每日投喂/摸头限额 + 三档碎碎念频率 + 精简分层右键菜单
+"""
+
+import datetime
+import json
+import math
+import os
+import random
+import sys
+import time
+import tkinter as tk
+import webbrowser
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Set, Tuple
+
+from PIL import Image, ImageDraw, ImageTk
+
+from pet_ai import AIChatWindow
+from pet_audio import AudioManager
+from pet_bilibili import (
+    BILIBILI_LIVE_URL,
+    BILIBILI_SPACE_URL,
+    BilibiliLiveMonitor,
+)
+from pet_dialogue import (
+    CAKE_QUOTES,
+    CUSTOM_TIMER_DONE_QUOTES,
+    GRAB_QUOTES,
+    HEADPAT_QUOTES,
+    HYDRATION_REMINDER_QUOTES,
+    IDLE_CHATTER,
+    LAND_QUOTES,
+    LATE_STREAM_EGG_QUOTES,
+    MILKTEA_QUOTES,
+    POKE_QUOTES_ANGEL,
+    POKE_QUOTES_GUNNER,
+    POKE_QUOTES_HOODED,
+    POMODORO_DONE_QUOTES,
+    POMODORO_START_QUOTES,
+    READING_QUOTES,
+    SLEEP_QUOTES,
+    UFO_ARRIVE_QUOTES,
+    UFO_DEPART_QUOTES,
+    ZONE_AHOGE_QUOTES,
+    ZONE_EARS_QUOTES,
+    ZONE_FACE_QUOTES,
+    ZONE_WINGS_QUOTES,
+    get_special_day_info,
+    get_startup_greeting,
+    get_title_info,
+)
+from pet_notes import ReminderCenterWindow, StickyNotesWindow
+from pet_system import (
+    TrayController,
+    enable_dpi_awareness,
+    get_autostart_enabled,
+    get_foreground_window_title,
+    get_toplevel_hwnd,
+    get_work_area,
+    is_another_app_fullscreen,
+    set_autostart_enabled,
+    set_window_click_through,
+)
+
+enable_dpi_awareness()
+
+if getattr(sys, "frozen", False):
+    APP_DIR = Path(sys.executable).resolve().parent
+    BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
+else:
+    APP_DIR = Path(__file__).resolve().parent
+    BUNDLE_DIR = APP_DIR
+
+ASSETS_DIR = (APP_DIR / "assets") if (APP_DIR / "assets").exists() else (BUNDLE_DIR / "assets")
+SAVE_PATH = APP_DIR / "pet_save.json"
+
+# 好感度获取与每日投喂/互动限制配置
+COMPANION_INTERVAL_MS = 60_000  # 每陪伴 1 分钟增加 1 点好感度
+COMPANION_AFFECTION = 1
+DAILY_MILKTEA_LIMIT = 3
+MILKTEA_AFFECTION = 5
+DAILY_CAKE_LIMIT = 3
+CAKE_AFFECTION = 4
+DAILY_HEADPAT_LIMIT = 5
+HEADPAT_AFFECTION = 1
+DAILY_AI_CHAT_LIMIT = 5
+AI_CHAT_AFFECTION = 1
+POMODORO_AFFECTION = 10
+
+# B站开播轮询间隔（60 秒）与全屏检测间隔（1.5 秒）
+LIVE_POLL_INTERVAL_MS = 60_000
+FULLSCREEN_CHECK_MS = 1_500
+
+# 透明色键
+TRANSPARENT_KEY = "#010203"
+TRANSPARENT_RGB = (1, 2, 3)
+
+# 基础窗口画布尺寸
+BASE_SPRITE_SIZE = 190
+CANVAS_PAD_X = 36
+CANVAS_PAD_TOP = 48
+CANVAS_PAD_BOTTOM = 14
+
+
+def rgba_to_colorkey_photo(rgba: Image.Image) -> ImageTk.PhotoImage:
+    """将 RGBA 图像安全转换为适配 Windows Tkinter -transparentcolor 的 PhotoImage"""
+    w, h = rgba.size
+    bg = Image.new("RGB", (w, h), TRANSPARENT_RGB)
+    alpha = rgba.getchannel("A")
+    hard_mask = alpha.point(lambda a: 255 if a >= 130 else 0)
+    rgb = rgba.convert("RGB")
+    bg.paste(rgb, (0, 0), hard_mask)
+    return ImageTk.PhotoImage(bg)
+
+
+class Particle:
+    """桌宠画布上的轻量漂浮粒子"""
+
+    def __init__(self, x: float, y: float, text: str, color: str, vx: float, vy: float, life: int, size: int = 13):
+        self.x = x
+        self.y = y
+        self.text = text
+        self.color = color
+        self.vx = vx
+        self.vy = vy
+        self.life = life
+        self.max_life = life
+        self.size = size
+        self.item_id: Optional[int] = None
+
+
+class SpeechBubble:
+    """高 DPI 自适应圆角透明悬浮对话气泡（支持点击关闭或触发跳转回调）"""
+
+    def __init__(self, master: tk.Tk):
+        self.win = tk.Toplevel(master)
+        self.win.overrideredirect(True)
+        self.win.attributes("-topmost", True)
+        self.win.attributes("-transparentcolor", TRANSPARENT_KEY)
+        self.win.configure(bg=TRANSPARENT_KEY)
+        self.win.withdraw()
+
+        self.canvas = tk.Canvas(
+            self.win,
+            bg=TRANSPARENT_KEY,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self.canvas.pack(fill=tk.BOTH, expand=True)
+        self.canvas.bind("<Button-1>", self._on_click)
+
+        self.visible = False
+        self.hide_after_id: Optional[str] = None
+        self.on_click_action: Optional[Callable[[], None]] = None
+        self.width = 240
+        self.height = 76
+        self.text_font = ("Microsoft YaHei UI", 10)
+
+    def _on_click(self, _event=None):
+        action = self.on_click_action
+        self.hide()
+        if action:
+            try:
+                action()
+            except Exception:
+                pass
+
+    def _draw_rounded_rect(self, x1, y1, x2, y2, r, **kwargs):
+        pts = [
+            x1 + r, y1,
+            x2 - r, y1,
+            x2, y1,
+            x2, y1 + r,
+            x2, y2 - r,
+            x2, y2,
+            x2 - r, y2,
+            x1 + r, y2,
+            x1, y2,
+            x1, y2 - r,
+            x1, y1 + r,
+            x1, y1,
+        ]
+        return self.canvas.create_polygon(pts, smooth=True, **kwargs)
+
+    def show(
+        self,
+        text: str,
+        anchor_cx: int,
+        anchor_top_y: int,
+        duration_ms: int = 4600,
+        topmost: bool = True,
+        on_click: Optional[Callable[[], None]] = None,
+    ):
+        if self.hide_after_id:
+            try:
+                self.win.after_cancel(self.hide_after_id)
+            except Exception:
+                pass
+            self.hide_after_id = None
+
+        self.on_click_action = on_click
+        self.win.attributes("-topmost", topmost)
+        self.canvas.delete("all")
+
+        dpi_scale = max(1.0, self.win.winfo_fpixels("1i") / 96.0)
+        max_text_w = int(240 * dpi_scale)
+        pad_x = int(16 * dpi_scale)
+        pad_y = int(12 * dpi_scale)
+        tail_h = int(10 * dpi_scale)
+
+        tmp_id = self.canvas.create_text(
+            0, 0,
+            text=text,
+            font=self.text_font,
+            width=max_text_w,
+            anchor="nw",
+            fill="#4A2535",
+        )
+        bbox = self.canvas.bbox(tmp_id)
+        self.canvas.delete(tmp_id)
+        if not bbox:
+            tw, th = int(120 * dpi_scale), int(24 * dpi_scale)
+        else:
+            tw = max(int(72 * dpi_scale), bbox[2] - bbox[0])
+            th = max(int(22 * dpi_scale), bbox[3] - bbox[1])
+
+        bw = tw + pad_x * 2
+        bh = th + pad_y * 2
+        total_w = bw + 8
+        total_h = bh + tail_h + 8
+
+        self.width = total_w
+        self.height = total_h
+        self.canvas.configure(width=total_w, height=total_h)
+
+        self._draw_rounded_rect(6, 6, bw + 6, bh + 6, 15, fill="#EED3DF", outline="")
+        self._draw_rounded_rect(
+            4, 4, bw + 4, bh + 4, 15,
+            fill="#FFF8FB",
+            outline="#E688A9",
+            width=2,
+        )
+        tx = total_w // 2
+        self.canvas.create_polygon(
+            tx - 7, bh + 3,
+            tx + 7, bh + 3,
+            tx, bh + tail_h + 4,
+            fill="#FFF8FB",
+            outline="#E688A9",
+            width=2,
+        )
+        self.canvas.create_line(
+            tx - 5, bh + 4,
+            tx + 5, bh + 4,
+            fill="#FFF8FB",
+            width=3,
+        )
+        self.canvas.create_oval(10, 9, 15, 14, fill="#F5A3BE", outline="")
+
+        self.canvas.create_text(
+            4 + pad_x,
+            4 + pad_y,
+            text=text,
+            font=self.text_font,
+            width=max_text_w,
+            anchor="nw",
+            fill="#4A2535",
+        )
+
+        self.reposition(anchor_cx, anchor_top_y)
+        self.win.deiconify()
+        self.visible = True
+        self.hide_after_id = self.win.after(duration_ms, self.hide)
+
+    def reposition(self, anchor_cx: int, anchor_top_y: int):
+        wl, wt, wr, wb = get_work_area()
+        x = int(anchor_cx - self.width // 2)
+        y = int(anchor_top_y - self.height + 16)
+        x = max(wl + 8, min(wr - self.width - 8, x))
+        y = max(wt + 8, min(wb - self.height - 8, y))
+        self.win.geometry(f"{self.width}x{self.height}+{x}+{y}")
+
+    def hide(self):
+        if self.hide_after_id:
+            try:
+                self.win.after_cancel(self.hide_after_id)
+            except Exception:
+                pass
+            self.hide_after_id = None
+        self.on_click_action = None
+        self.win.withdraw()
+        self.visible = False
+
+
+class ProfileWindow:
+    """芋友档案、好感度进度与快捷操作面板（高 DPI 自适应 + 自由缩放）"""
+
+    def __init__(self, pet: "XiaozhiyuPet"):
+        self.pet = pet
+        self.win: Optional[tk.Toplevel] = None
+        self.preview_photo: Optional[ImageTk.PhotoImage] = None
+        self.lbl_avatar: Optional[tk.Label] = None
+        self.lbl_affection: Optional[tk.Label] = None
+        self.lbl_title: Optional[tk.Label] = None
+        self.lbl_stats: Optional[tk.Label] = None
+        self.lbl_live: Optional[tk.Label] = None
+        self.lbl_tools: Optional[tk.Label] = None
+        self.prog_canvas: Optional[tk.Canvas] = None
+        self._last_ratio: float = 0.0
+        self._prog_h: int = 14
+        self._thumb_sz: int = 84
+
+    def _draw_progress_bar(self, width: Optional[int] = None):
+        if not (self.prog_canvas and tk.Canvas.winfo_exists(self.prog_canvas)):
+            return
+        pw = width if width and width > 10 else self.prog_canvas.winfo_width()
+        if pw <= 10:
+            pw = int(self.prog_canvas["width"])
+        ph = self._prog_h
+        self.prog_canvas.delete("all")
+        self.prog_canvas.create_rectangle(0, 0, pw, ph, fill="#FFE6F0", outline="")
+        fill_w = max(8, int(pw * self._last_ratio))
+        self.prog_canvas.create_rectangle(0, 0, fill_w, ph, fill="#F2729B", outline="")
+
+    def show(self):
+        if self.win and tk.Toplevel.winfo_exists(self.win):
+            self.refresh()
+            self.win.deiconify()
+            self.win.lift()
+            return
+
+        win = tk.Toplevel(self.pet.root)
+        self.win = win
+        win.title("小只芋 · 芋友档案与控制面板")
+        win.configure(bg="#FFF5F9")
+        win.resizable(True, True)
+        win.attributes("-topmost", True)
+
+        dpi_scale = max(1.0, win.winfo_fpixels("1i") / 96.0)
+        pad_outer = int(14 * dpi_scale)
+        self._prog_h = max(14, int(14 * dpi_scale))
+
+        # 纪念日/生日限定顶部横幅
+        special = get_special_day_info()
+        if special:
+            banner = tk.Frame(win, bg="#FFD3E4", padx=int(12 * dpi_scale), pady=int(6 * dpi_scale))
+            banner.pack(fill=tk.X, padx=pad_outer, pady=(pad_outer, 0))
+            tk.Label(
+                banner,
+                text=special[1],
+                font=("Microsoft YaHei UI", 9, "bold"),
+                fg="#B82D5E",
+                bg="#FFD3E4",
+            ).pack(fill=tk.X)
+
+        # 顶部粉嫩卡片
+        header = tk.Frame(win, bg="#FFE6F0", bd=0, padx=int(16 * dpi_scale), pady=int(14 * dpi_scale))
+        header.pack(fill=tk.X, padx=pad_outer, pady=(pad_outer, int(8 * dpi_scale)))
+
+        self._thumb_sz = int(84 * dpi_scale)
+        self.lbl_avatar = tk.Label(header, bg="#FFE6F0")
+        self.lbl_avatar.pack(side=tk.LEFT, padx=(0, int(12 * dpi_scale)))
+
+        info = tk.Frame(header, bg="#FFE6F0")
+        info.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        tk.Label(
+            info,
+            text="小只芋 (Satoimo)",
+            font=("Microsoft YaHei UI", 13, "bold"),
+            fg="#4A2535",
+            bg="#FFE6F0",
+            anchor="w",
+        ).pack(fill=tk.X)
+        tk.Label(
+            info,
+            text="B站个人势 · 天使猫猫 · 158cm(不含呆毛)",
+            font=("Microsoft YaHei UI", 9),
+            fg="#7A495D",
+            bg="#FFE6F0",
+            anchor="w",
+        ).pack(fill=tk.X, pady=(2, 0))
+        self.lbl_live = tk.Label(
+            info,
+            text="",
+            font=("Microsoft YaHei UI", 8, "bold"),
+            fg="#B84B72",
+            bg="#FFE6F0",
+            anchor="w",
+            cursor="hand2",
+        )
+        self.lbl_live.pack(fill=tk.X, pady=(3, 0))
+        self.lbl_live.bind("<Button-1>", lambda _e: self.pet.open_live_room())
+
+        # 好感度 & 芋友称号卡片
+        card = tk.Frame(
+            win,
+            bg="#FFFFFF",
+            bd=1,
+            relief="solid",
+            highlightbackground="#F2C0D4",
+            padx=int(14 * dpi_scale),
+            pady=int(12 * dpi_scale),
+        )
+        card.pack(fill=tk.X, padx=pad_outer, pady=int(6 * dpi_scale))
+
+        self.lbl_title = tk.Label(
+            card, text="", font=("Microsoft YaHei UI", 11, "bold"), fg="#D95380", bg="#FFFFFF", anchor="w"
+        )
+        self.lbl_title.pack(fill=tk.X)
+
+        self.lbl_affection = tk.Label(
+            card, text="", font=("Microsoft YaHei UI", 9), fg="#5A3343", bg="#FFFFFF", anchor="w", justify=tk.LEFT
+        )
+        self.lbl_affection.pack(fill=tk.X, pady=(2, 6))
+
+        self.prog_canvas = tk.Canvas(
+            card,
+            width=int(360 * dpi_scale),
+            height=self._prog_h,
+            bg="#FFEBF2",
+            highlightthickness=0,
+        )
+        self.prog_canvas.pack(fill=tk.X, pady=(0, 8))
+        self.prog_canvas.bind("<Configure>", lambda e: self._draw_progress_bar(e.width))
+
+        self.lbl_stats = tk.Label(
+            card, text="", font=("Microsoft YaHei UI", 9), fg="#7A495D", bg="#FFFFFF", anchor="w", justify=tk.LEFT
+        )
+        self.lbl_stats.pack(fill=tk.X)
+
+        # 快捷互动按钮区
+        btn_card = tk.Frame(win, bg="#FFF5F9", padx=pad_outer, pady=int(6 * dpi_scale))
+        btn_card.pack(fill=tk.X)
+
+        tk.Label(
+            btn_card, text="✨ 快捷互动", font=("Microsoft YaHei UI", 10, "bold"), fg="#4A2535", bg="#FFF5F9", anchor="w"
+        ).pack(fill=tk.X, pady=(0, 6))
+
+        grid = tk.Frame(btn_card, bg="#FFF5F9")
+        grid.pack(fill=tk.X)
+
+        btn_style = {
+            "font": ("Microsoft YaHei UI", 9, "bold"),
+            "bg": "#FFDBE8",
+            "fg": "#4A2535",
+            "activebackground": "#F9BBD1",
+            "activeforeground": "#4A2535",
+            "bd": 0,
+            "padx": int(10 * dpi_scale),
+            "pady": int(7 * dpi_scale),
+            "cursor": "hand2",
+        }
+
+        actions = [
+            ("🧋 投喂珍珠奶茶", lambda: (self.pet.feed_milktea(), self.refresh())),
+            ("🍰 投喂草莓蛋糕", lambda: (self.pet.feed_cake(), self.refresh())),
+            ("📱 递上番茄小说", lambda: (self.pet.start_reading(), self.refresh())),
+            ("👗 切换造型(猫猫/兜帽/枪女)", lambda: (self.pet.toggle_form(), self.refresh())),
+            ("😴 哄她打瞌睡", lambda: (self.pet.start_sleep(), self.refresh())),
+            ("💕 摸摸头", lambda: (self.pet.do_headpat(), self.refresh())),
+        ]
+        for idx, (label, cmd) in enumerate(actions):
+            r, c = divmod(idx, 2)
+            tk.Button(grid, text=label, command=cmd, **btn_style).grid(
+                row=r, column=c, sticky="ew", padx=4, pady=4
+            )
+        grid.columnconfigure(0, weight=1)
+        grid.columnconfigure(1, weight=1)
+
+        # 合并后的「伴侣小工具」快捷入口卡片（D3：统一提醒与专注中心 + 桌面便签）
+        tools_card = tk.Frame(
+            win, bg="#FFFFFF", bd=1, relief="solid", padx=int(14 * dpi_scale), pady=int(10 * dpi_scale)
+        )
+        tools_card.pack(fill=tk.X, padx=pad_outer, pady=(int(8 * dpi_scale), int(6 * dpi_scale)))
+
+        self.lbl_tools = tk.Label(
+            tools_card, text="", font=("Microsoft YaHei UI", 9), fg="#5A3343", bg="#FFFFFF", anchor="w"
+        )
+        self.lbl_tools.pack(fill=tk.X, pady=(0, int(6 * dpi_scale)))
+
+        tool_btns = tk.Frame(tools_card, bg="#FFFFFF")
+        tool_btns.pack(fill=tk.X)
+        tk.Button(
+            tool_btns,
+            text="💬 AI 聊天",
+            command=self.pet.ai_chat.show,
+            font=("Microsoft YaHei UI", 9, "bold"),
+            bg="#F26D94",
+            fg="#FFFFFF",
+            activebackground="#D95380",
+            activeforeground="#FFFFFF",
+            bd=0,
+            padx=int(8 * dpi_scale),
+            pady=int(6 * dpi_scale),
+            cursor="hand2",
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        tk.Button(
+            tool_btns,
+            text="⏰ 提醒与专注",
+            command=self.pet.reminders.show,
+            font=("Microsoft YaHei UI", 9, "bold"),
+            bg="#FFDBE8",
+            fg="#4A2535",
+            activebackground="#F9BBD1",
+            bd=0,
+            padx=int(8 * dpi_scale),
+            pady=int(6 * dpi_scale),
+            cursor="hand2",
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+        tk.Button(
+            tool_btns,
+            text="📝 桌面便签",
+            command=self.pet.notes.show,
+            font=("Microsoft YaHei UI", 9, "bold"),
+            bg="#FFDBE8",
+            fg="#4A2535",
+            activebackground="#F9BBD1",
+            bd=0,
+            padx=int(8 * dpi_scale),
+            pady=int(6 * dpi_scale),
+            cursor="hand2",
+        ).pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(4, 0))
+
+        tk.Label(
+            win,
+            text="提示：点呆毛/猫耳/小翅膀/脸颊有不同反应 · 右下角系统托盘可随时显隐或取消鼠标穿透",
+            font=("Microsoft YaHei UI", 8),
+            fg="#966176",
+            bg="#FFF5F9",
+        ).pack(side=tk.BOTTOM, pady=(int(4 * dpi_scale), int(12 * dpi_scale)), padx=pad_outer)
+
+        self.refresh()
+        win.update_idletasks()
+        wl, wt, wr, wb = get_work_area()
+        max_w = max(420, wr - wl - 48)
+        max_h = max(420, wb - wt - 48)
+        fit_w = min(max_w, win.winfo_reqwidth() + int(24 * dpi_scale))
+        fit_h = min(max_h, win.winfo_reqheight() + int(16 * dpi_scale))
+        win.minsize(min(fit_w, int(420 * dpi_scale)), min(fit_h, int(480 * dpi_scale)))
+        cx = wl + (wr - wl - fit_w) // 2
+        cy = wt + (wb - wt - fit_h) // 2
+        win.geometry(f"{fit_w}x{fit_h}+{cx}+{cy}")
+        self._draw_progress_bar()
+
+    def refresh(self):
+        if not (self.win and tk.Toplevel.winfo_exists(self.win)):
+            return
+        self.pet._ensure_daily_reset()
+        data = self.pet.save_data
+        aff = data["affection"]
+        (req, title, desc), next_req = get_title_info(aff)
+
+        self.lbl_title.config(text=f"🏅 当前称号：{title}")
+        if next_req is not None:
+            self.lbl_affection.config(text=f"好感度：{aff} / {next_req}  ——  “{desc}”")
+            ratio = min(1.0, max(0.0, (aff - req) / max(1, next_req - req)))
+        else:
+            self.lbl_affection.config(text=f"好感度：{aff} (已满级！)  ——  “{desc}”")
+            ratio = 1.0
+
+        self._last_ratio = ratio
+        self._draw_progress_bar()
+
+        form_map = {
+            "angel": ("天使猫猫模式", "idle"),
+            "hooded": ("白蓝猫耳兜帽模式", "hooded"),
+            "gunner": ("冷酷枪女(直双马尾)", "gunner"),
+        }
+        form_name, avatar_key = form_map.get(data["form"], ("天使猫猫模式", "idle"))
+        if self.lbl_avatar and tk.Label.winfo_exists(self.lbl_avatar):
+            try:
+                src_img = self.pet.base_images.get(avatar_key, self.pet.base_images["idle"]).copy()
+                src_img.thumbnail((self._thumb_sz, self._thumb_sz), Image.Resampling.LANCZOS)
+                self.preview_photo = ImageTk.PhotoImage(src_img)
+                self.lbl_avatar.config(image=self.preview_photo)
+            except Exception:
+                pass
+
+        if self.lbl_live:
+            if self.pet.live_monitor.is_live:
+                t = self.pet.live_monitor.live_title or "直播中"
+                self.lbl_live.config(text=f"🔴 B站直播中：《{t}》 (点此进直播间)", fg="#D6285A")
+            else:
+                self.lbl_live.config(text="📺 B站直播间 (25252667) · 暂未开播 (点此查看)", fg="#966176")
+
+        rem_tea = max(0, DAILY_MILKTEA_LIMIT - data["daily_milktea"])
+        rem_cake = max(0, DAILY_CAKE_LIMIT - data["daily_cake"])
+        rem_pat = max(0, DAILY_HEADPAT_LIMIT - data["daily_headpat"])
+        voice_cnt = self.pet.audio.count_custom_voices()
+        self.lbl_stats.config(
+            text=(
+                f"当前形态：{form_name}   |   "
+                f"⏱ 累计陪伴：{data['companion_minutes']} 分钟 (每分钟 +1 好感)\n"
+                f"🧋 累计奶茶：{data['milktea_count']} 杯   |   "
+                f"💕 摸摸头：{data['headpat_count']} 次   |   "
+                f"🍅 专注：{data['pomodoro_count']} 次   |   "
+                f"🎵 自定义语音：{voice_cnt} 条\n"
+                f"📅 今日剩余加好感：奶茶 {rem_tea}/{DAILY_MILKTEA_LIMIT} · "
+                f"蛋糕 {rem_cake}/{DAILY_CAKE_LIMIT} · 摸头 {rem_pat}/{DAILY_HEADPAT_LIMIT}"
+            )
+        )
+
+        if self.lbl_tools:
+            hyd = int(data.get("hydration_minutes", 45))
+            hyd_txt = f"每 {hyd} 分钟提醒喝水" if hyd > 0 else "喝水提醒已关"
+            if self.pet.pomodoro_remaining > 0:
+                mm, ss = divmod(self.pet.pomodoro_remaining, 60)
+                t_name = "🍅 番茄钟" if self.pet.active_timer_kind == "pomodoro" else f"⏳ {self.pet.active_timer_label}"
+                self.lbl_tools.config(text=f"{t_name} 剩余 {mm:02d}:{ss:02d}   |   💧 {hyd_txt}")
+            else:
+                self.lbl_tools.config(text=f"💧 {hyd_txt}   |   可随时开启番茄钟、倒计时或记录便签")
+
+
+class XiaozhiyuPet:
+    """小只芋桌面宠物主控制器"""
+
+    def __init__(self, enable_tray: bool = True, enable_network: bool = True):
+        self.app_dir = APP_DIR
+        self.root = tk.Tk()
+        self.root.title("小只芋桌宠")
+        self.root.overrideredirect(True)
+        self.root.attributes("-transparentcolor", TRANSPARENT_KEY)
+        self.root.configure(bg=TRANSPARENT_KEY)
+
+        self.save_data = self._load_save()
+        self.root.attributes("-topmost", self.save_data["topmost"])
+
+        # 音频管理器（本地语音包 + 轻提示音）
+        self.audio = AudioManager(
+            self.app_dir,
+            volume=self.save_data.get("audio_volume", 70),
+            enabled=self.save_data.get("audio_enabled", True),
+        )
+
+        # 加载 7 套高分辨率透明 PNG
+        self.base_images: Dict[str, Image.Image] = {}
+        self._load_assets()
+
+        self.sprite_cache: Dict[Tuple[str, bool, str, int], ImageTk.PhotoImage] = {}
+        self.current_photo: Optional[ImageTk.PhotoImage] = None
+
+        self.scale: float = float(self.save_data["scale"])
+        self.win_w = 0
+        self.win_h = 0
+        self.canvas = tk.Canvas(
+            self.root,
+            bg=TRANSPARENT_KEY,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self.canvas.pack(fill=tk.BOTH, expand=True)
+        self.sprite_item = self.canvas.create_image(0, 0, anchor="center")
+
+        self._rebuild_scale_metrics()
+
+        # 初始位置
+        wl, wt, wr, wb = get_work_area()
+        init_x = self.save_data.get("x")
+        init_y = self.save_data.get("y")
+        if init_x is None or init_y is None:
+            init_x = wr - self.win_w - 60
+            init_y = wb - self.win_h
+        else:
+            init_x = max(wl, min(wr - self.win_w, int(init_x)))
+            init_y = max(wt, min(wb - self.win_h, int(init_y)))
+
+        self.x: float = float(init_x)
+        self.y: float = float(init_y)
+        self.target_x: float = float(init_x)
+        self.target_y: float = float(init_y)
+        self.vx: float = 0.0
+        self.vy: float = 0.0
+        self.facing_left: bool = False
+
+        # 状态机与显隐/免打扰状态
+        self.state: str = "idle"
+        self.state_until: float = time.time() + random.uniform(6, 12)
+        self.walk_enabled: bool = True
+        self.anim_tick: int = 0
+        self.bounce_ticks: int = 0
+        self.swing_angle: float = 0.0
+        self.user_hidden: bool = False
+        self.hidden_by_fullscreen: bool = False
+        self.click_through: bool = bool(self.save_data.get("click_through", False))
+        self.is_quitting: bool = False
+        self.last_active_window_title: str = ""
+
+        # 飞碟入场 / 退场动画运动参数
+        self.ufo_start_time: float = 0.0
+        self.ufo_from_x: float = float(init_x)
+        self.ufo_from_y: float = float(init_y)
+        self.ufo_to_x: float = float(init_x)
+        self.ufo_to_y: float = float(init_y)
+        self.ufo_tilt: float = 0.0
+        self._startup_done: bool = False
+
+        # 拖拽与点击定位
+        self.dragging: bool = False
+        self.press_root_x: int = 0
+        self.press_root_y: int = 0
+        self.press_canvas_x: int = 0
+        self.press_canvas_y: int = 0
+        self.press_win_x: float = 0.0
+        self.press_win_y: float = 0.0
+        self.last_drag_x: int = 0
+        self.click_timer: Optional[str] = None
+
+        # 粒子、计时器与头顶徽章
+        self.particles: List[Particle] = []
+        self.pomodoro_remaining: int = 0
+        self.active_timer_kind: str = "pomodoro"  # "pomodoro" or "custom"
+        self.active_timer_label: str = "专注"
+        self.pomodoro_timer_id: Optional[str] = None
+        self.hydration_timer_id: Optional[str] = None
+        self.pomo_badge_bg: Optional[int] = None
+        self.pomo_badge_txt: Optional[int] = None
+        self.live_badge_bg: Optional[int] = None
+        self.live_badge_txt: Optional[int] = None
+
+        # 气泡与子窗口
+        self.bubble = SpeechBubble(self.root)
+        self.notes = StickyNotesWindow(self)
+        self.reminders = ReminderCenterWindow(self)
+        self.ai_chat = AIChatWindow(self)
+        self.profile = ProfileWindow(self)
+
+        # B站实时开播监测器
+        self.live_monitor = BilibiliLiveMonitor(
+            dispatch=self._dispatch_ui,
+            on_status_update=self._on_live_status_update,
+            on_late_egg=self._on_late_stream_egg,
+        )
+
+        # 系统托盘图标
+        self.tray: Optional[TrayController] = None
+        if enable_tray:
+            self.tray = TrayController(
+                icon_image=self.base_images["idle"],
+                dispatch=self._dispatch_ui,
+                on_toggle_visible=self.toggle_visibility,
+                on_toggle_click_through=self.toggle_click_through,
+                on_open_ai_chat=self.ai_chat.show,
+                on_open_profile=self.profile.show,
+                on_open_notes=self.notes.show,
+                on_open_reminders=self.reminders.show,
+                on_open_live=self.open_live_room,
+                on_open_space=self.open_bilibili_space,
+                on_toggle_autostart=self.toggle_autostart,
+                on_quit=self.quit_app,
+                get_state=lambda: {
+                    "visible": not self.user_hidden,
+                    "click_through": self.click_through,
+                    "is_live": self.live_monitor.is_live,
+                    "autostart": get_autostart_enabled(),
+                },
+            )
+            self.tray.start()
+
+        self.menu: Optional[tk.Menu] = None
+        self._bind_events()
+        self._apply_geometry()
+
+        # 应用保存的鼠标穿透状态（需等窗口映射后生效）
+        if self.click_through:
+            self.root.after(200, lambda: self._apply_click_through(True))
+
+        # 启动时播放「外星猫猫开飞碟空降」登场动画
+        self.start_ufo_arrive(is_startup=True)
+        self._schedule_next_tick()
+        self._schedule_chatter()
+        self.root.after(COMPANION_INTERVAL_MS, self._companion_affection_tick)
+        self._schedule_hydration()
+        self.root.after(FULLSCREEN_CHECK_MS, self._fullscreen_check_loop)
+        if enable_network:
+            self.root.after(3000, self._live_poll_loop)
+
+    def _dispatch_ui(self, fn: Callable):
+        try:
+            self.root.after(0, fn)
+        except Exception:
+            pass
+
+    def _today_str(self) -> str:
+        return datetime.date.today().isoformat()
+
+    def _ensure_daily_reset(self):
+        today = self._today_str()
+        if self.save_data.get("daily_date") != today:
+            self.save_data["daily_date"] = today
+            self.save_data["daily_milktea"] = 0
+            self.save_data["daily_cake"] = 0
+            self.save_data["daily_headpat"] = 0
+            self.save_data["daily_ai_chat"] = 0
+
+    def _startup_greeting(self):
+        if self.user_hidden or self.hidden_by_fullscreen:
+            return
+        special = get_special_day_info()
+        if special:
+            self.say(get_startup_greeting(), duration_ms=6500)
+            self.spawn_particles(["🎂", "🎉", "♥", "✦"], "#FF6B9D", count=10)
+        else:
+            # 启动落地后随机融合外星飞碟空降问候与时间段问候
+            msg = random.choice(UFO_ARRIVE_QUOTES) if random.random() < 0.65 else get_startup_greeting()
+            self.say(msg, duration_ms=5200)
+        self.audio.play_event("startup")
+
+    def start_ufo_arrive(self, is_startup: bool = False):
+        """启动或手动重播：小只芋驾驶外星飞碟从天而降空降桌面"""
+        if self.is_quitting:
+            return
+        wl, wt, wr, wb = get_work_area()
+        self.target_x = max(wl, min(wr - self.win_w, self.x))
+        self.target_y = max(wt, min(wb - self.win_h, self.y))
+
+        # 从目标落点斜上方屏幕外俯冲入场
+        mid_x = (wl + wr) / 2.0
+        if self.target_x >= mid_x:
+            start_x = max(wl - self.win_w * 0.3, self.target_x - 520)
+            self.facing_left = False
+        else:
+            start_x = min(wr - self.win_w * 0.7, self.target_x + 520)
+            self.facing_left = True
+        start_y = float(wt - self.win_h - 16)
+
+        self.ufo_from_x = float(start_x)
+        self.ufo_from_y = float(start_y)
+        self.ufo_to_x = float(self.target_x)
+        self.ufo_to_y = float(self.target_y)
+        self.x = self.ufo_from_x
+        self.y = self.ufo_from_y
+        self.ufo_start_time = time.time()
+        self.ufo_tilt = 0.0
+        self._startup_done = not is_startup
+        self.state = "ufo_arrive"
+        self.bubble.hide()
+        self._apply_geometry()
+
+    def _companion_affection_tick(self):
+        self._ensure_daily_reset()
+        self.save_data["companion_minutes"] += 1
+        self._add_affection(COMPANION_AFFECTION)
+        if not self.user_hidden and not self.hidden_by_fullscreen:
+            self.spawn_particles(["♡"], "#F582A7", count=1)
+        self._save_progress()
+        self.profile.refresh()
+        self.root.after(COMPANION_INTERVAL_MS, self._companion_affection_tick)
+
+    def _load_save(self) -> dict:
+        defaults = {
+            "affection": 0,
+            "companion_minutes": 0,
+            "milktea_count": 0,
+            "cake_count": 0,
+            "headpat_count": 0,
+            "pomodoro_count": 0,
+            "daily_date": self._today_str(),
+            "daily_milktea": 0,
+            "daily_cake": 0,
+            "daily_headpat": 0,
+            "daily_ai_chat": 0,
+            "form": "angel",  # "angel", "hooded", "gunner"
+            "scale": 1.0,
+            "gravity": True,
+            "topmost": True,
+            "chatter_mode": "occasional",  # "active", "occasional", "off"
+            "fullscreen_autohide": True,
+            "click_through": False,
+            "live_monitor": True,
+            "hydration_minutes": 45,
+            "audio_enabled": True,
+            "audio_volume": 70,
+            "x": None,
+            "y": None,
+        }
+        if SAVE_PATH.exists():
+            try:
+                loaded = json.loads(SAVE_PATH.read_text(encoding="utf-8"))
+                # 平滑迁移旧版 silent 字段到三档 chatter_mode
+                if "chatter_mode" not in loaded and "silent" in loaded:
+                    loaded["chatter_mode"] = "off" if loaded.get("silent") else "occasional"
+                defaults.update(loaded)
+            except Exception:
+                pass
+        if defaults.get("daily_date") != self._today_str():
+            defaults["daily_date"] = self._today_str()
+            defaults["daily_milktea"] = 0
+            defaults["daily_cake"] = 0
+            defaults["daily_headpat"] = 0
+            defaults["daily_ai_chat"] = 0
+        return defaults
+
+    def _save_progress(self):
+        self.save_data["x"] = int(self.x)
+        self.save_data["y"] = int(self.y)
+        self.save_data["scale"] = self.scale
+        try:
+            SAVE_PATH.write_text(
+                json.dumps(self.save_data, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def _load_assets(self):
+        names = ["idle", "hooded", "milktea", "gunner", "reading", "sleepy", "grabbed", "ufo"]
+        for name in names:
+            p = ASSETS_DIR / f"{name}.png"
+            if p.exists():
+                self.base_images[name] = Image.open(p).convert("RGBA")
+            else:
+                fallback = Image.new("RGBA", (320, 320), (0, 0, 0, 0))
+                d = ImageDraw.Draw(fallback)
+                d.ellipse([60, 60, 260, 260], fill=(255, 192, 212, 255), outline=(74, 37, 53, 255), width=6)
+                self.base_images[name] = fallback
+
+    def _rebuild_scale_metrics(self):
+        self.sprite_cache.clear()
+        s = self.scale
+        self.sprite_px = int(round(BASE_SPRITE_SIZE * s))
+        self.pad_x = int(round(CANVAS_PAD_X * s))
+        self.pad_top = int(round(CANVAS_PAD_TOP * s))
+        self.pad_bottom = int(round(CANVAS_PAD_BOTTOM * s))
+        self.win_w = self.sprite_px + self.pad_x * 2
+        self.win_h = self.sprite_px + self.pad_top + self.pad_bottom
+        self.canvas.configure(width=self.win_w, height=self.win_h)
+        self.canvas.coords(
+            self.sprite_item,
+            self.win_w // 2,
+            self.pad_top + self.sprite_px // 2,
+        )
+
+    def _get_sprite_key(self) -> str:
+        if self.state in ("ufo_arrive", "ufo_depart"):
+            return "ufo"
+        if self.state in ("idle", "walk"):
+            form = self.save_data.get("form", "angel")
+            if form == "gunner":
+                return "gunner"
+            if form == "hooded":
+                return "hooded"
+            return "idle"
+        if self.state == "fall":
+            return "grabbed"
+        return self.state if self.state in self.base_images else "idle"
+
+    def _get_animated_photo(self, sprite_name: str, facing_left: bool, mode: str, phase: int) -> ImageTk.PhotoImage:
+        key = (sprite_name, facing_left, mode, phase)
+        if key in self.sprite_cache:
+            return self.sprite_cache[key]
+
+        base = self.base_images[sprite_name]
+        if facing_left:
+            base = base.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+
+        sz = self.sprite_px
+        frame_canvas = Image.new("RGBA", (sz + 32, sz + 32), (0, 0, 0, 0))
+        cw, ch = frame_canvas.size
+
+        sx, sy, angle, dy = 1.0, 1.0, 0.0, 0
+        if mode == "breathe":
+            t = math.sin((phase / 8.0) * math.tau)
+            sy = 1.0 + 0.022 * t
+            sx = 1.0 - 0.012 * t
+        elif mode == "sleep":
+            t = math.sin((phase / 8.0) * math.tau)
+            sy = 1.0 + 0.028 * t
+            sx = 1.0 - 0.015 * t
+        elif mode == "walk":
+            t = (phase / 8.0) * math.tau
+            hop = abs(math.sin(t))
+            dy = -int(round(hop * 9 * self.scale))
+            angle = math.sin(t) * 4.2
+            sy = 1.0 + 0.025 * hop
+            sx = 1.0 - 0.015 * hop
+        elif mode == "bounce":
+            vals = [(1.08, 0.90, 0), (0.94, 1.09, -10), (1.04, 0.96, -3), (0.98, 1.03, -1), (1.01, 0.99, 0), (1.0, 1.0, 0)]
+            sx, sy, raw_dy = vals[min(phase, len(vals) - 1)]
+            dy = int(round(raw_dy * self.scale))
+        elif mode == "swing":
+            angle = (phase - 3) * 4.0
+
+        tw = max(16, int(round(sz * sx)))
+        th = max(16, int(round(sz * sy)))
+        img = base.resize((tw, th), Image.Resampling.LANCZOS)
+        if abs(angle) > 0.2:
+            img = img.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
+
+        iw, ih = img.size
+        px = (cw - iw) // 2
+        py = ch - 12 - ih + dy
+        frame_canvas.alpha_composite(img, (px, py))
+
+        photo = rgba_to_colorkey_photo(frame_canvas)
+        self.sprite_cache[key] = photo
+        return photo
+
+    def _bind_events(self):
+        self.canvas.bind("<ButtonPress-1>", self._on_left_press)
+        self.canvas.bind("<B1-Motion>", self._on_left_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._on_left_release)
+        self.canvas.bind("<Button-3>", self._on_right_click)
+        self.root.protocol("WM_DELETE_WINDOW", self.quit_app)
+
+    def _apply_geometry(self):
+        self.root.geometry(f"{self.win_w}x{self.win_h}+{int(self.x)}+{int(self.y)}")
+        if self.bubble.visible:
+            self.bubble.reposition(int(self.x + self.win_w // 2), int(self.y + self.pad_top))
+
+    # ==================== 全屏隐身 / 显隐 / 鼠标穿透 / 开机自启 ====================
+
+    def _get_own_hwnds(self) -> Set[int]:
+        hwnds = set()
+        for win in (
+            self.root,
+            self.bubble.win,
+            self.profile.win,
+            self.notes.win,
+            self.reminders.win,
+            self.ai_chat.win,
+            self.ai_chat.settings.win,
+        ):
+            if win is not None:
+                try:
+                    if win.winfo_exists():
+                        h = get_toplevel_hwnd(win)
+                        if h:
+                            hwnds.add(h)
+                except Exception:
+                    pass
+        return hwnds
+
+    def _fullscreen_check_loop(self):
+        own_hwnds = self._get_own_hwnds()
+        fg_title = get_foreground_window_title(own_hwnds)
+        if fg_title:
+            self.last_active_window_title = fg_title
+
+        if self.save_data.get("fullscreen_autohide", True) and not self.user_hidden:
+            fs = is_another_app_fullscreen(own_hwnds)
+            if fs and not self.hidden_by_fullscreen:
+                self.hidden_by_fullscreen = True
+                self.bubble.hide()
+                self.root.withdraw()
+            elif not fs and self.hidden_by_fullscreen:
+                self.hidden_by_fullscreen = False
+                self.root.deiconify()
+                self.root.attributes("-topmost", self.save_data["topmost"])
+                if self.click_through:
+                    self._apply_click_through(True)
+        elif self.hidden_by_fullscreen and not self.user_hidden:
+            self.hidden_by_fullscreen = False
+            self.root.deiconify()
+        self.root.after(FULLSCREEN_CHECK_MS, self._fullscreen_check_loop)
+
+    def toggle_visibility(self):
+        self.user_hidden = not self.user_hidden
+        if self.user_hidden:
+            self.bubble.hide()
+            self.root.withdraw()
+        else:
+            self.hidden_by_fullscreen = False
+            self.root.deiconify()
+            self.root.attributes("-topmost", self.save_data["topmost"])
+            if self.click_through:
+                self._apply_click_through(True)
+            self.say("我回来啦芋友！刚才有没有想我呀？", duration_ms=3200)
+
+    def _apply_click_through(self, enabled: bool):
+        set_window_click_through(self.root, enabled)
+        try:
+            self.root.attributes("-alpha", 0.84 if enabled else 1.0)
+        except Exception:
+            pass
+
+    def toggle_click_through(self):
+        self.click_through = not self.click_through
+        self.save_data["click_through"] = self.click_through
+        self._apply_click_through(self.click_through)
+        self._save_progress()
+        if self.click_through:
+            self.say("已开启鼠标穿透模式（点击会直接穿过我，绝不挡操作），可随时从右下角系统托盘关闭~", duration_ms=5200)
+        else:
+            self.say("已关闭鼠标穿透！现在可以正常戳我、摸头和拖拽啦~", duration_ms=3400)
+
+    def toggle_fullscreen_autohide(self):
+        self.save_data["fullscreen_autohide"] = not self.save_data.get("fullscreen_autohide", True)
+        self._save_progress()
+        if self.save_data["fullscreen_autohide"]:
+            self.say("已开启全屏自动隐身！打游戏或全屏看番时我会自动藏好不挡画面~", duration_ms=3800)
+        else:
+            self.say("已关闭全屏自动隐身，即使全屏我也会在旁边陪着你哦！", duration_ms=3400)
+
+    def toggle_autostart(self):
+        target = not get_autostart_enabled()
+        ok = set_autostart_enabled(target, self.app_dir)
+        if ok:
+            if target:
+                self.say("已开启开机自动启动！以后一开电脑就能看到小只芋啦~", duration_ms=3800)
+            else:
+                self.say("已关闭开机自动启动，想我的时候再手动叫我出来吧！", duration_ms=3400)
+        else:
+            self.say("设置开机自启失败了，请检查系统安全软件是否拦截了注册表写入。", duration_ms=4200)
+
+    # ==================== B站直播间开播监测 ====================
+
+    def _live_poll_loop(self):
+        if self.save_data.get("live_monitor", True):
+            self.live_monitor.check_async(manual=False)
+        self.root.after(LIVE_POLL_INTERVAL_MS, self._live_poll_loop)
+
+    def manual_check_live(self):
+        self.say("正在悄悄去 B 站直播间偷看一眼……", duration_ms=2200)
+        self.live_monitor.check_async(manual=True)
+
+    def _on_live_status_update(self, is_live: bool, title: str, area: str, just_went_live: bool, is_manual: bool):
+        if title == "__ERROR__":
+            if is_manual:
+                self.say("网络好像有点小卡顿，暂时连不上 B 站直播间接口哦~", duration_ms=3800)
+            return
+
+        self._update_live_badge()
+        self.profile.refresh()
+        if self.tray:
+            self.tray.update_tooltip(
+                f"小只芋桌宠 - 🔴 正在直播：《{title}》" if is_live else "小只芋桌宠 (左键显隐 / 右键菜单)"
+            )
+
+        if just_went_live:
+            self.bounce_ticks = 6
+            if self.state == "sleepy":
+                self.state = "idle"
+            self.audio.play_event("live", fallback_sfx="live.wav")
+            if not self.user_hidden and not self.hidden_by_fullscreen:
+                area_part = f"【{area}】" if area else ""
+                self.say(
+                    f"🔴 小只芋开播啦！{area_part}《{title or '直播中'}》——点击气泡直接进直播间支援！",
+                    duration_ms=9000,
+                    on_click=self.open_live_room,
+                )
+                self.spawn_particles(["🔴", "✦", "★", "♥"], "#FF4D79", count=9)
+        elif is_manual:
+            if is_live:
+                self.say(
+                    f"🔴 正在直播中！标题：《{title or '直播中'}》——点我直达直播间！",
+                    duration_ms=6500,
+                    on_click=self.open_live_room,
+                )
+            else:
+                self.say("刚去 B 站直播间看了一眼，小只芋目前还没开播哦~", duration_ms=3800)
+
+    def _on_late_stream_egg(self):
+        if self.user_hidden or self.hidden_by_fullscreen:
+            return
+        if self.save_data.get("chatter_mode", "occasional") != "off":
+            self.say(random.choice(LATE_STREAM_EGG_QUOTES), duration_ms=5200)
+
+    def _update_live_badge(self):
+        for item in (self.live_badge_bg, self.live_badge_txt):
+            if item:
+                self.canvas.delete(item)
+        self.live_badge_bg = None
+        self.live_badge_txt = None
+
+        if self.live_monitor.is_live:
+            cx = self.win_w // 2
+            y = 14 if self.pomodoro_remaining <= 0 else 34
+            self.live_badge_bg = self.canvas.create_rectangle(
+                cx - 34, y - 10, cx + 34, y + 10,
+                fill="#FF4772", outline="#FFFFFF", width=2,
+            )
+            self.live_badge_txt = self.canvas.create_text(
+                cx, y, text="🔴 LIVE",
+                font=("Microsoft YaHei UI", 8, "bold"),
+                fill="#FFFFFF",
+            )
+            for item in (self.live_badge_bg, self.live_badge_txt):
+                self.canvas.tag_bind(item, "<Button-1>", lambda _e: self.open_live_room())
+
+    def open_live_room(self):
+        webbrowser.open(BILIBILI_LIVE_URL)
+
+    def open_bilibili_space(self):
+        webbrowser.open(BILIBILI_SPACE_URL)
+
+    # ==================== 交互事件与分部位触摸 ====================
+
+    def _on_left_press(self, event):
+        if self.state in ("ufo_arrive", "ufo_depart") or self.is_quitting:
+            return
+        # 如果点到了 🔴 LIVE 徽章，直接跳转直播间不进入拖拽
+        if self.live_badge_bg:
+            bx1, by1, bx2, by2 = self.canvas.bbox(self.live_badge_bg)
+            if bx1 <= event.x <= bx2 and by1 <= event.y <= by2:
+                return
+        self.press_root_x = event.x_root
+        self.press_root_y = event.y_root
+        self.press_canvas_x = event.x
+        self.press_canvas_y = event.y
+        self.press_win_x = self.x
+        self.press_win_y = self.y
+        self.last_drag_x = event.x_root
+        self.dragging = False
+
+    def _on_left_drag(self, event):
+        if self.state in ("ufo_arrive", "ufo_depart") or self.is_quitting:
+            return
+        dx = event.x_root - self.press_root_x
+        dy = event.y_root - self.press_root_y
+        if not self.dragging and (abs(dx) > 6 or abs(dy) > 6):
+            self.dragging = True
+            if self.click_timer:
+                self.root.after_cancel(self.click_timer)
+                self.click_timer = None
+            self.state = "grabbed"
+            self.vy = 0.0
+            self.say(random.choice(GRAB_QUOTES), duration_ms=3200)
+
+        if self.dragging:
+            step_dx = event.x_root - self.last_drag_x
+            self.last_drag_x = event.x_root
+            target_angle = max(-12.0, min(12.0, -step_dx * 1.1))
+            self.swing_angle = self.swing_angle * 0.65 + target_angle * 0.35
+
+            self.x = self.press_win_x + dx
+            self.y = self.press_win_y + dy
+            self._apply_geometry()
+
+    def _on_left_release(self, _event):
+        if self.state in ("ufo_arrive", "ufo_depart") or self.is_quitting:
+            return
+        if self.dragging:
+            self.dragging = False
+            self.swing_angle = 0.0
+            wl, wt, wr, wb = get_work_area()
+            ground_y = wb - self.win_h
+            if self.save_data["gravity"] and self.y < ground_y - 6:
+                self.state = "fall"
+                self.vy = 0.0
+            else:
+                self.x = max(wl, min(wr - self.win_w, self.x))
+                self.y = max(wt, min(ground_y, self.y))
+                self._apply_geometry()
+                self.state = "idle"
+                self.state_until = time.time() + random.uniform(6, 11)
+                self.say(random.choice(LAND_QUOTES), duration_ms=2600)
+                self._save_progress()
+            return
+
+        if self.click_timer is not None:
+            self.root.after_cancel(self.click_timer)
+            self.click_timer = None
+            self.do_headpat()
+        else:
+            self.click_timer = self.root.after(230, self._handle_single_click)
+
+    def _detect_touch_zone(self, cx: int, cy: int) -> str:
+        """根据点击在立绘上的相对坐标判定触摸部位"""
+        rx = (cx - self.pad_x) / max(1, self.sprite_px)
+        ry = (cy - self.pad_top) / max(1, self.sprite_px)
+        if ry < 0.16 and 0.36 <= rx <= 0.64:
+            return "ahoge"
+        if 0.12 <= ry < 0.30 and 0.22 <= rx <= 0.78:
+            return "ears"
+        if 0.20 <= ry < 0.48 and (rx < 0.24 or rx > 0.76):
+            return "wings"
+        if 0.30 <= ry < 0.50 and 0.24 <= rx <= 0.76:
+            return "face"
+        return "body"
+
+    def _handle_single_click(self):
+        self.click_timer = None
+        self.bounce_ticks = 6
+        if self.state == "sleepy":
+            self.state = "idle"
+            self.state_until = time.time() + 10
+            self.say("唔哇！被戳醒了！现在几点了，十点早播没迟到吧？！")
+            self.spawn_particles(["!", "✦", "?"], "#F2729B", count=4)
+            self.audio.play_event("poke")
+            return
+
+        form = self.save_data.get("form", "angel")
+        zone = self._detect_touch_zone(self.press_canvas_x, self.press_canvas_y)
+        self.audio.play_event("poke")
+
+        if zone == "ahoge":
+            if form == "hooded":
+                self.say("别戳兜帽上的猫耳和 X 纽扣眼啦，里面暖呼呼的超舒服~")
+                self.spawn_particles(["♡", "✦"], "#8CB8F2", count=4)
+            else:
+                self.say(random.choice(ZONE_AHOGE_QUOTES))
+                self.spawn_particles(["!", "⚡", "✦"], "#F2729B", count=4)
+            return
+
+        if zone == "ears":
+            if form == "hooded":
+                self.say("嘿嘿，隔着白蓝猫耳兜帽摸耳朵，感觉软绵绵的呢~")
+                self.spawn_particles(["♡", "♥"], "#8CB8F2", count=4)
+            else:
+                self.say(random.choice(ZONE_EARS_QUOTES))
+                self.spawn_particles(["♡", "♪", "♥"], "#FF7AA2", count=5)
+            return
+
+        if zone == "wings" and form != "hooded":
+            self.say(random.choice(ZONE_WINGS_QUOTES))
+            self.spawn_particles(["✦", "✧", "♪"], "#9BC4F5", count=5)
+            return
+
+        if zone == "face":
+            self.say(random.choice(ZONE_FACE_QUOTES))
+            self.spawn_particles(["♥", "♡"], "#FF7AA2", count=4)
+            return
+
+        # 身体及其他区域：按造型播放专属台词
+        if form == "gunner":
+            self.say(random.choice(POKE_QUOTES_GUNNER))
+            self.spawn_particles(["✦", "⚡", "★"], "#E65C8A", count=4)
+        elif form == "hooded":
+            self.say(random.choice(POKE_QUOTES_HOODED))
+            self.spawn_particles(["♥", "♡", "✦"], "#8CB8F2", count=5)
+        else:
+            self.say(random.choice(POKE_QUOTES_ANGEL))
+            self.spawn_particles(["♪", "✦", "♡"], "#F582A7", count=4)
+
+    def do_headpat(self):
+        self._ensure_daily_reset()
+        self.bounce_ticks = 6
+        if self.state == "sleepy":
+            self.state = "idle"
+        self.state_until = time.time() + 10
+        self.save_data["headpat_count"] += 1
+        if self.save_data["daily_headpat"] < DAILY_HEADPAT_LIMIT:
+            self.save_data["daily_headpat"] += 1
+            self._add_affection(HEADPAT_AFFECTION)
+            rem = DAILY_HEADPAT_LIMIT - self.save_data["daily_headpat"]
+            self.say(f"{random.choice(HEADPAT_QUOTES)} (好感+{HEADPAT_AFFECTION}，今日剩余{rem}次)")
+        else:
+            self.say("头毛都被你揉乱啦~今天摸头加分已经上限了，不过继续摸也可以哦！")
+        self.spawn_particles(["♥", "♡", "💕", "✦"], "#FF6B9D", count=7)
+        self.audio.play_event("headpat")
+        self._save_progress()
+        self.profile.refresh()
+
+    # ==================== 投喂、造型与动作 ====================
+
+    def on_ai_chat_reply(self, reply: str):
+        """AI 回复到达后：桌宠同步弹跳、情绪粒子、桌面气泡与每日温和好感奖励"""
+        self._ensure_daily_reset()
+        self.bounce_ticks = 6
+        if self.state == "sleepy":
+            self.state = "idle"
+        self.state_until = time.time() + 12.0
+
+        # 根据回复内容自动匹配萌系情绪粒子
+        if any(k in reply for k in ("奶茶", "蛋糕", "甜", "好喝", "波波")):
+            self.spawn_particles(["🧋", "♥", "✦"], "#F2729B", count=6)
+        elif any(k in reply for k in ("困", "睡觉", "晚安", "呼噜")):
+            self.spawn_particles(["Z", "z", "♡"], "#8DA6D9", count=4)
+        elif any(k in reply for k in ("飞机场", "呆毛", "生气", "哼", "坏人")):
+            self.spawn_particles(["!", "⚡", "✦"], "#E65C8A", count=5)
+        elif any(k in reply for k in ("无畏契约", "三角洲", "枪", "排位", "爆头")):
+            self.spawn_particles(["✦", "★", "⚡"], "#D94A7B", count=5)
+        else:
+            self.spawn_particles(["♥", "♡", "✦"], "#FF6B9D", count=5)
+
+        short = reply.replace("\n", " ").strip()
+        if len(short) > 56:
+            short = short[:55] + "…"
+        self.say(short, duration_ms=5400)
+        self.audio.play_event("poke")
+
+        if self.save_data.get("daily_ai_chat", 0) < DAILY_AI_CHAT_LIMIT:
+            self.save_data["daily_ai_chat"] = self.save_data.get("daily_ai_chat", 0) + 1
+            self._add_affection(AI_CHAT_AFFECTION)
+            self._save_progress()
+            self.profile.refresh()
+
+    def _add_affection(self, delta: int):
+        old_title = get_title_info(self.save_data["affection"])[0][1]
+        self.save_data["affection"] += delta
+        new_title = get_title_info(self.save_data["affection"])[0][1]
+        if new_title != old_title:
+            self.root.after(
+                1800,
+                lambda: self.say(f"🎉 恭喜解锁新芋友称号：【{new_title}】！谢谢芋友一直陪着我~", duration_ms=5500),
+            )
+
+    def feed_milktea(self):
+        self._ensure_daily_reset()
+        if self.save_data["daily_milktea"] >= DAILY_MILKTEA_LIMIT:
+            self.bounce_ticks = 4
+            self.say(
+                f"嗝——今天已经喝满 {DAILY_MILKTEA_LIMIT} 杯奶茶啦！再喝小肚子要圆滚滚了，明天再投喂吧~",
+                duration_ms=4800,
+            )
+            return
+
+        self.state = "milktea"
+        self.state_until = time.time() + 11.0
+        self.bounce_ticks = 6
+        self.save_data["daily_milktea"] += 1
+        self.save_data["milktea_count"] += 1
+        self._add_affection(MILKTEA_AFFECTION)
+        rem = DAILY_MILKTEA_LIMIT - self.save_data["daily_milktea"]
+        self.say(f"{random.choice(MILKTEA_QUOTES)} (好感+{MILKTEA_AFFECTION}，今日剩{rem}杯)", duration_ms=5000)
+        self.spawn_particles(["🧋", "♥", "✦", "♡"], "#F2729B", count=8)
+        self.audio.play_event("milktea")
+        self._save_progress()
+        self.profile.refresh()
+
+    def feed_cake(self):
+        self._ensure_daily_reset()
+        if self.save_data["daily_cake"] >= DAILY_CAKE_LIMIT:
+            self.bounce_ticks = 4
+            self.say(
+                f"呜哇，今天已经吃了 {DAILY_CAKE_LIMIT} 块小蛋糕超满足啦！明天留着肚子再吃~",
+                duration_ms=4800,
+            )
+            return
+
+        self.state = "milktea"
+        self.state_until = time.time() + 9.0
+        self.bounce_ticks = 6
+        self.save_data["daily_cake"] += 1
+        self.save_data["cake_count"] += 1
+        self._add_affection(CAKE_AFFECTION)
+        rem = DAILY_CAKE_LIMIT - self.save_data["daily_cake"]
+        self.say(f"{random.choice(CAKE_QUOTES)} (好感+{CAKE_AFFECTION}，今日剩{rem}块)", duration_ms=4800)
+        self.spawn_particles(["🍰", "♥", "★", "♡"], "#FF7AA2", count=7)
+        self.audio.play_event("milktea")
+        self._save_progress()
+        self.profile.refresh()
+
+    def start_reading(self):
+        self.state = "reading"
+        self.state_until = time.time() + 14.0
+        self.say(random.choice(READING_QUOTES), duration_ms=5000)
+        self.spawn_particles(["🍅", "📖", "✦"], "#E85D75", count=5)
+
+    def start_sleep(self):
+        self.state = "sleepy"
+        self.state_until = time.time() + 24.0
+        self.say(random.choice(SLEEP_QUOTES), duration_ms=4800)
+
+    def set_form(self, form_key: str):
+        if form_key not in ("angel", "hooded", "gunner"):
+            form_key = "angel"
+        self.save_data["form"] = form_key
+        self.state = "idle"
+        self.state_until = time.time() + 10.0
+        self.bounce_ticks = 6
+        if form_key == "gunner":
+            self.say("三周年「冷酷枪女」直双马尾形态切换完成！芋友，这局带飞！", duration_ms=4800)
+            self.spawn_particles(["✦", "⚡", "★"], "#D94A7B", count=6)
+            self.audio.play_event("gunner")
+        elif form_key == "hooded":
+            self.say("戴上「白蓝 X 纽扣猫耳兜帽」啦！给你比个心，可爱吧~", duration_ms=4800)
+            self.spawn_particles(["♥", "♡", "✦"], "#8CB8F2", count=6)
+            self.audio.play_event("hooded")
+        else:
+            self.say("切回「天使猫猫」日常露耳形态啦~头侧小翅膀舒展开咯！", duration_ms=4800)
+            self.spawn_particles(["♥", "♪", "✦"], "#F582A7", count=6)
+            self.audio.play_event("poke")
+        self._save_progress()
+        self.profile.refresh()
+
+    def toggle_form(self):
+        order = ["angel", "hooded", "gunner"]
+        cur = self.save_data.get("form", "angel")
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "hooded"
+        self.set_form(nxt)
+
+    def toggle_walk(self):
+        self.walk_enabled = not self.walk_enabled
+        if self.walk_enabled:
+            self.state = "walk"
+            self.state_until = time.time() + random.uniform(6, 10)
+            self.vx = random.choice([-2.4, 2.4])
+            self.facing_left = self.vx < 0
+            self.say("出发巡逻桌面啦！哒哒哒~", duration_ms=3000)
+        else:
+            if self.state == "walk":
+                self.state = "idle"
+            self.say("好嘞，那我就在这里乖乖待着陪你~", duration_ms=3000)
+
+    def set_scale(self, new_scale: float):
+        wl, wt, wr, wb = get_work_area()
+        old_cx = self.x + self.win_w / 2
+        old_bottom = self.y + self.win_h
+        self.scale = new_scale
+        self._rebuild_scale_metrics()
+        self.x = max(wl, min(wr - self.win_w, old_cx - self.win_w / 2))
+        self.y = max(wt, min(wb - self.win_h, old_bottom - self.win_h))
+        self._apply_geometry()
+        self._update_pomo_badge()
+        self._update_live_badge()
+        self._save_progress()
+        label = "大只芋" if new_scale > 1.1 else ("小只芋" if new_scale < 0.9 else "标准尺寸")
+        self.say(f"变身【{label}】形态成功！", duration_ms=2800)
+
+    def toggle_gravity(self):
+        self.save_data["gravity"] = not self.save_data["gravity"]
+        if self.save_data["gravity"]:
+            wl, wt, wr, wb = get_work_area()
+            if self.y < wb - self.win_h - 6:
+                self.state = "fall"
+                self.vy = 0.0
+            self.say("已开启重力吸附，松手后会乖乖落回任务栏上~", duration_ms=3200)
+        else:
+            self.say("已开启天使悬浮模式！现在可以把我摆在屏幕任何地方哦~", duration_ms=3200)
+        self._save_progress()
+
+    def toggle_topmost(self):
+        self.save_data["topmost"] = not self.save_data["topmost"]
+        self.root.attributes("-topmost", self.save_data["topmost"])
+        self.bubble.win.attributes("-topmost", self.save_data["topmost"])
+        self._save_progress()
+
+    def set_chatter_mode(self, mode: str):
+        if mode not in ("active", "occasional", "off"):
+            mode = "occasional"
+        self.save_data["chatter_mode"] = mode
+        self._save_progress()
+        labels = {
+            "active": "已切换为「活泼」模式！我会经常跟你唠嗑的~",
+            "occasional": "已切换为「偶尔」模式，隔一会儿才冒个泡陪你~",
+            "off": "已切换为「仅互动时说话」模式，安安静静陪你工作学习！",
+        }
+        self.say(labels[mode], duration_ms=3400)
+
+    def set_audio_enabled(self, enabled: bool):
+        self.save_data["audio_enabled"] = bool(enabled)
+        self.audio.set_enabled(enabled)
+        self._save_progress()
+        self.say("声音已开启！" if enabled else "已静音，只用文字气泡和你交流~", duration_ms=2800)
+
+    def set_audio_volume(self, vol: int):
+        self.save_data["audio_volume"] = vol
+        self.save_data["audio_enabled"] = True
+        self.audio.set_enabled(True)
+        self.audio.set_volume(vol)
+        self._save_progress()
+        self.audio.play_event("reminder", fallback_sfx="pop.wav")
+        self.say(f"音量已调整为 {vol}% ~", duration_ms=2400)
+
+    def open_voices_folder(self):
+        try:
+            os.startfile(str(self.audio.voices_dir))
+        except Exception:
+            pass
+
+    # ==================== 统一提醒与专注中心（番茄钟 + 倒计时 + 喝水提醒） ====================
+
+    def _cancel_active_timer(self):
+        self.pomodoro_remaining = 0
+        if self.pomodoro_timer_id:
+            try:
+                self.root.after_cancel(self.pomodoro_timer_id)
+            except Exception:
+                pass
+            self.pomodoro_timer_id = None
+        self._update_pomo_badge()
+        self._update_live_badge()
+
+    def toggle_pomodoro(self):
+        if self.pomodoro_remaining > 0 and self.active_timer_kind == "pomodoro":
+            self._cancel_active_timer()
+            self.say("番茄钟已取消~累了的话休息一下也没关系哦！", duration_ms=3200)
+            self.profile.refresh()
+            self.reminders.refresh()
+            return
+
+        self._cancel_active_timer()
+        self.active_timer_kind = "pomodoro"
+        self.active_timer_label = "专注"
+        self.pomodoro_remaining = 25 * 60
+        self.say(random.choice(POMODORO_START_QUOTES), duration_ms=5000)
+        self.spawn_particles(["🍅", "✦"], "#F26D94", count=5)
+        self._update_pomo_badge()
+        self._update_live_badge()
+        self._tick_pomodoro()
+        self.profile.refresh()
+        self.reminders.refresh()
+
+    def start_custom_timer(self, minutes: int, label: str = "倒计时"):
+        self._cancel_active_timer()
+        self.active_timer_kind = "custom"
+        self.active_timer_label = label
+        self.pomodoro_remaining = minutes * 60
+        self.say(f"⏳ 好嘞！已设定 {minutes} 分钟倒计时「{label}」，到点我会叫你哦~", duration_ms=4200)
+        self.spawn_particles(["⏰", "✦"], "#F26D94", count=4)
+        self._update_pomo_badge()
+        self._update_live_badge()
+        self._tick_pomodoro()
+        self.profile.refresh()
+        self.reminders.refresh()
+
+    def _tick_pomodoro(self):
+        if self.pomodoro_remaining <= 0:
+            return
+        self.pomodoro_remaining -= 1
+        self._update_pomo_badge()
+        self.profile.refresh()
+        self.reminders.refresh()
+        if self.pomodoro_remaining == 0:
+            self.pomodoro_timer_id = None
+            self.bounce_ticks = 6
+            self.audio.play_event("reminder", fallback_sfx="reminder.wav")
+            if self.active_timer_kind == "pomodoro":
+                self.save_data["pomodoro_count"] += 1
+                self._add_affection(POMODORO_AFFECTION)
+                self.state = "milktea"
+                self.state_until = time.time() + 10.0
+                self.say(random.choice(POMODORO_DONE_QUOTES), duration_ms=6500)
+                self.spawn_particles(["🎉", "♥", "🧋", "★"], "#FF6B9D", count=10)
+                self._save_progress()
+            else:
+                self.say(f"⏰ 「{self.active_timer_label}」时间到啦！{random.choice(CUSTOM_TIMER_DONE_QUOTES)}", duration_ms=6500)
+                self.spawn_particles(["⏰", "✦", "★"], "#FF6B9D", count=8)
+            self._update_live_badge()
+            self.profile.refresh()
+            self.reminders.refresh()
+        else:
+            self.pomodoro_timer_id = self.root.after(1000, self._tick_pomodoro)
+
+    def _update_pomo_badge(self):
+        for item in (self.pomo_badge_bg, self.pomo_badge_txt):
+            if item:
+                self.canvas.delete(item)
+        self.pomo_badge_bg = None
+        self.pomo_badge_txt = None
+        if self.pomodoro_remaining > 0:
+            mm, ss = divmod(self.pomodoro_remaining, 60)
+            cx = self.win_w // 2
+            y = 14
+            icon = "🍅" if self.active_timer_kind == "pomodoro" else "⏳"
+            self.pomo_badge_bg = self.canvas.create_rectangle(
+                cx - 38, y - 10, cx + 38, y + 10,
+                fill="#FFF4F8", outline="#E8749A", width=2,
+            )
+            self.pomo_badge_txt = self.canvas.create_text(
+                cx, y, text=f"{icon} {mm:02d}:{ss:02d}",
+                font=("Microsoft YaHei UI", 8, "bold"),
+                fill="#4A2535",
+            )
+
+    def set_hydration_interval(self, minutes: int):
+        self.save_data["hydration_minutes"] = max(0, int(minutes))
+        self._save_progress()
+        self._schedule_hydration()
+        self.profile.refresh()
+        self.reminders.refresh()
+        if minutes > 0:
+            self.say(f"💧 喝水与久坐提醒已开启：每隔 {minutes} 分钟我会提醒你起来喝水活动哦！", duration_ms=3800)
+        else:
+            self.say("💧 已关闭定时喝水提醒，记得自己也要多喝水呀！", duration_ms=3200)
+
+    def _schedule_hydration(self):
+        if self.hydration_timer_id:
+            try:
+                self.root.after_cancel(self.hydration_timer_id)
+            except Exception:
+                pass
+            self.hydration_timer_id = None
+        mins = int(self.save_data.get("hydration_minutes", 45))
+        if mins > 0:
+            self.hydration_timer_id = self.root.after(mins * 60_000, self._on_hydration_trigger)
+
+    def _on_hydration_trigger(self):
+        self.hydration_timer_id = None
+        if not self.user_hidden and not self.hidden_by_fullscreen:
+            self.bounce_ticks = 6
+            self.say(random.choice(HYDRATION_REMINDER_QUOTES), duration_ms=6500)
+            self.spawn_particles(["💧", "✦", "♡"], "#7EB6F5", count=6)
+            self.audio.play_event("reminder", fallback_sfx="reminder.wav")
+        self._schedule_hydration()
+
+    # ==================== 精简分层右键菜单 (D1) ====================
+
+    def _make_submenu(self, parent: tk.Menu) -> tk.Menu:
+        return tk.Menu(
+            parent,
+            tearoff=0,
+            bg="#FFF8FB",
+            fg="#4A2535",
+            activebackground="#FFD6E6",
+            activeforeground="#4A2535",
+            font=("Microsoft YaHei UI", 9),
+        )
+
+    def _on_right_click(self, event):
+        self._ensure_daily_reset()
+        menu = self._make_submenu(self.root)
+
+        aff = self.save_data["affection"]
+        title = get_title_info(aff)[0][1]
+        rem_tea = max(0, DAILY_MILKTEA_LIMIT - self.save_data["daily_milktea"])
+        rem_cake = max(0, DAILY_CAKE_LIMIT - self.save_data["daily_cake"])
+
+        menu.add_command(label=f"🐱 小只芋 · {title} (好感 {aff})", state="disabled")
+        menu.add_separator()
+
+        # 高频投喂
+        tea_label = (
+            f"🧋 投喂珍珠奶茶 (+{MILKTEA_AFFECTION}好感 · 剩 {rem_tea}/{DAILY_MILKTEA_LIMIT})"
+            if rem_tea > 0
+            else f"🧋 投喂珍珠奶茶 (今日已满)"
+        )
+        cake_label = (
+            f"🍰 投喂草莓蛋糕 (+{CAKE_AFFECTION}好感 · 剩 {rem_cake}/{DAILY_CAKE_LIMIT})"
+            if rem_cake > 0
+            else f"🍰 投喂草莓蛋糕 (今日已满)"
+        )
+        menu.add_command(label=tea_label, command=self.feed_milktea)
+        menu.add_command(label=cake_label, command=self.feed_cake)
+        menu.add_command(label="📱 递上番茄小说 (人形扫描仪)", command=self.start_reading)
+        menu.add_separator()
+
+        # 三形态切换子菜单
+        form_menu = self._make_submenu(menu)
+        form_var = tk.StringVar(value=self.save_data.get("form", "angel"))
+        form_menu.add_radiobutton(label="😇 天使猫猫 (日常露耳)", variable=form_var, value="angel", command=lambda: self.set_form("angel"))
+        form_menu.add_radiobutton(label="🐱 白蓝猫耳兜帽 (X纽扣比心)", variable=form_var, value="hooded", command=lambda: self.set_form("hooded"))
+        form_menu.add_radiobutton(label="🔫 冷酷枪女 (完整直双马尾)", variable=form_var, value="gunner", command=lambda: self.set_form("gunner"))
+        menu.add_cascade(label="👗 切换小只芋造型", menu=form_menu)
+
+        # 互动动作子菜单
+        act_menu = self._make_submenu(menu)
+        act_menu.add_command(label="💕 摸摸头", command=self.do_headpat)
+        act_menu.add_command(label="⏸ 暂停桌面散步" if self.walk_enabled else "🚶 开始桌面散步", command=self.toggle_walk)
+        act_menu.add_command(label="😴 哄她打瞌睡 (迟到大王)", command=self.start_sleep)
+        act_menu.add_separator()
+        act_menu.add_command(label="🛸 重播外星飞碟空降", command=lambda: self.start_ufo_arrive(is_startup=False))
+        menu.add_cascade(label="🎬 互动动作", menu=act_menu)
+
+        # 统一提醒与专注子菜单 (D3)
+        rem_menu = self._make_submenu(menu)
+        rem_menu.add_command(label="⏰ 打开「提醒与专注中心」", command=self.reminders.show)
+        pomo_label = "⏹ 停止番茄钟专注" if (self.pomodoro_remaining > 0 and self.active_timer_kind == "pomodoro") else "🍅 开启 25 分钟番茄钟"
+        rem_menu.add_command(label=pomo_label, command=self.toggle_pomodoro)
+        rem_menu.add_separator()
+        hyd_var = tk.IntVar(value=int(self.save_data.get("hydration_minutes", 45)))
+        for mins, lbl in [(0, "💧 喝水提醒：关闭"), (30, "💧 喝水提醒：每 30 分钟"), (45, "💧 喝水提醒：每 45 分钟"), (60, "💧 喝水提醒：每 60 分钟")]:
+            rem_menu.add_radiobutton(label=lbl, variable=hyd_var, value=mins, command=lambda m=mins: self.set_hydration_interval(m))
+        menu.add_cascade(label="⏰ 提醒与专注", menu=rem_menu)
+
+        menu.add_command(label="💬 和小只芋 AI 聊天", command=self.ai_chat.show)
+
+        # ✨ AI 魔法子菜单（剪贴板助手 / 摸鱼抓包 / 今日运势签 / 督促待办）
+        ai_menu = self._make_submenu(menu)
+        ai_menu.add_command(label="📋 翻译剪贴板内容", command=lambda: self.ai_chat.run_clipboard_magic("translate"))
+        ai_menu.add_command(label="📝 总结剪贴板要点 (人形扫描仪)", command=lambda: self.ai_chat.run_clipboard_magic("summarize"))
+        ai_menu.add_command(label="💡 解释剪贴板代码 / 报错", command=lambda: self.ai_chat.run_clipboard_magic("explain"))
+        ai_menu.add_separator()
+        ai_menu.add_command(label="👀 视察我在干嘛 (摸鱼抓包)", command=self.ai_chat.run_screen_peek)
+        ai_menu.add_command(label="🔮 抽今日芋友运势签", command=self.ai_chat.run_daily_fortune)
+        ai_menu.add_command(label="📌 读取桌面便签催干活", command=self.ai_chat.run_todo_coach)
+        ai_menu.add_separator()
+        ai_menu.add_command(label="⚙️ 配置自定义大模型 API", command=self.ai_chat.settings.show)
+        menu.add_cascade(label="✨ AI 魔法", menu=ai_menu)
+
+        menu.add_command(label="📝 小只芋桌面便签", command=self.notes.show)
+        menu.add_command(label="📊 芋友档案 & 面板", command=self.profile.show)
+
+        # B站生态子菜单 (A1)
+        bili_menu = self._make_submenu(menu)
+        live_lbl = "🔴 前往小只芋直播间 (正在直播!)" if self.live_monitor.is_live else "📺 前往小只芋直播间 (25252667)"
+        bili_menu.add_command(label=live_lbl, command=self.open_live_room)
+        bili_menu.add_command(label="🏠 前往B站『小只芋』的个人空间", command=self.open_bilibili_space)
+        bili_menu.add_separator()
+        bili_menu.add_command(label="🔄 立即检查开播状态", command=self.manual_check_live)
+        menu.add_cascade(label="🌐 前往B站", menu=bili_menu)
+
+        menu.add_separator()
+
+        # 统一偏好设置子菜单 (D1 + D2 + A2 + A3 + B2)
+        pref_menu = self._make_submenu(menu)
+
+        size_menu = self._make_submenu(pref_menu)
+        size_menu.add_command(label="小只 (75%)", command=lambda: self.set_scale(0.75))
+        size_menu.add_command(label="标准 (100%)", command=lambda: self.set_scale(1.0))
+        size_menu.add_command(label="大只芋 (125%)", command=lambda: self.set_scale(1.25))
+        pref_menu.add_cascade(label="📏 体型大小", menu=size_menu)
+
+        chat_menu = self._make_submenu(pref_menu)
+        chat_var = tk.StringVar(value=self.save_data.get("chatter_mode", "occasional"))
+        chat_menu.add_radiobutton(label="活泼 (经常聊天)", variable=chat_var, value="active", command=lambda: self.set_chatter_mode("active"))
+        chat_menu.add_radiobutton(label="偶尔 (默认推荐)", variable=chat_var, value="occasional", command=lambda: self.set_chatter_mode("occasional"))
+        chat_menu.add_radiobutton(label="仅互动时说话 (免打扰)", variable=chat_var, value="off", command=lambda: self.set_chatter_mode("off"))
+        pref_menu.add_cascade(label="💬 碎碎念频率", menu=chat_menu)
+
+        audio_menu = self._make_submenu(pref_menu)
+        audio_on_var = tk.BooleanVar(value=bool(self.save_data.get("audio_enabled", True)))
+        audio_menu.add_checkbutton(label="启用声音与语音包", variable=audio_on_var, command=lambda: self.set_audio_enabled(audio_on_var.get()))
+        audio_menu.add_separator()
+        vol_var = tk.IntVar(value=int(self.save_data.get("audio_volume", 70)))
+        for v in (30, 70, 100):
+            audio_menu.add_radiobutton(label=f"音量 {v}%", variable=vol_var, value=v, command=lambda val=v: self.set_audio_volume(val))
+        audio_menu.add_separator()
+        audio_menu.add_command(label="📂 打开 voices/ 语音包文件夹", command=self.open_voices_folder)
+        pref_menu.add_cascade(label="🔊 声音与语音包", menu=audio_menu)
+        pref_menu.add_command(label="🤖 配置自定义大模型 API", command=self.ai_chat.settings.show)
+
+        pref_menu.add_separator()
+        grav_var = tk.BooleanVar(value=self.save_data["gravity"])
+        top_var = tk.BooleanVar(value=self.save_data["topmost"])
+        fs_var = tk.BooleanVar(value=self.save_data.get("fullscreen_autohide", True))
+        ct_var = tk.BooleanVar(value=self.click_through)
+        auto_var = tk.BooleanVar(value=get_autostart_enabled())
+        pref_menu.add_checkbutton(label="🧲 重力落回任务栏", variable=grav_var, command=self.toggle_gravity)
+        pref_menu.add_checkbutton(label="📌 窗口始终置顶", variable=top_var, command=self.toggle_topmost)
+        pref_menu.add_checkbutton(label="🎮 全屏游戏/视频自动隐身", variable=fs_var, command=self.toggle_fullscreen_autohide)
+        pref_menu.add_checkbutton(label="🖱 鼠标穿透模式 (纯观赏不误触)", variable=ct_var, command=self.toggle_click_through)
+        pref_menu.add_checkbutton(label="🚀 开机自动启动", variable=auto_var, command=self.toggle_autostart)
+
+        menu.add_cascade(label="⚙️ 偏好设置", menu=pref_menu)
+        menu.add_separator()
+        menu.add_command(label="👋 让小只芋先回家 (退出)", command=self.quit_app)
+
+        self.menu = menu
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    # ==================== 气泡、粒子与主循环 ====================
+
+    def say(self, text: str, duration_ms: int = 4400, on_click: Optional[Callable[[], None]] = None):
+        if self.user_hidden or self.hidden_by_fullscreen:
+            return
+        self.bubble.show(
+            text,
+            anchor_cx=int(self.x + self.win_w // 2),
+            anchor_top_y=int(self.y + self.pad_top),
+            duration_ms=duration_ms,
+            topmost=self.save_data["topmost"],
+            on_click=on_click,
+        )
+
+    def spawn_particles(self, symbols: List[str], color: str, count: int = 5):
+        cx = self.win_w / 2
+        cy = self.pad_top + self.sprite_px * 0.28
+        for _ in range(count):
+            p = Particle(
+                x=cx + random.uniform(-34, 34) * self.scale,
+                y=cy + random.uniform(-14, 18) * self.scale,
+                text=random.choice(symbols),
+                color=color,
+                vx=random.uniform(-1.2, 1.2),
+                vy=random.uniform(-2.4, -1.1),
+                life=random.randint(16, 26),
+                size=random.randint(11, 15),
+            )
+            p.item_id = self.canvas.create_text(
+                p.x, p.y, text=p.text, fill=p.color,
+                font=("Segoe UI Emoji", p.size, "bold"),
+            )
+            self.particles.append(p)
+
+    def _update_particles(self):
+        alive: List[Particle] = []
+        for p in self.particles:
+            p.life -= 1
+            if p.life <= 0:
+                if p.item_id is not None:
+                    self.canvas.delete(p.item_id)
+                continue
+            p.x += p.vx
+            p.y += p.vy
+            p.vy *= 0.97
+            if p.item_id is not None:
+                self.canvas.coords(p.item_id, p.x, p.y)
+            alive.append(p)
+        self.particles = alive
+
+    def _schedule_chatter(self):
+        mode = self.save_data.get("chatter_mode", "occasional")
+        if mode == "active":
+            delay = random.randint(25_000, 42_000)
+        elif mode == "occasional":
+            delay = random.randint(75_000, 125_000)
+        else:
+            delay = 60_000
+        self.root.after(delay, self._ambient_chatter_loop)
+
+    def _ambient_chatter_loop(self):
+        mode = self.save_data.get("chatter_mode", "occasional")
+        if (
+            mode != "off"
+            and not self.user_hidden
+            and not self.hidden_by_fullscreen
+            and not self.dragging
+            and not self.bubble.visible
+            and self.state in ("idle", "walk")
+        ):
+            prob = 0.65 if mode == "active" else 0.45
+            if random.random() < prob:
+                form = self.save_data.get("form", "angel")
+                if form == "gunner":
+                    pool = POKE_QUOTES_GUNNER
+                elif form == "hooded":
+                    pool = POKE_QUOTES_HOODED
+                else:
+                    pool = IDLE_CHATTER
+                self.say(random.choice(pool), duration_ms=4200)
+        self._schedule_chatter()
+
+    def _choose_next_ai_state(self):
+        now = time.time()
+        choices = [("idle", 0.36), ("reading", 0.16), ("sleepy", 0.12)]
+        if self.walk_enabled:
+            choices.append(("walk", 0.36))
+        r = random.random()
+        acc = 0.0
+        picked = "idle"
+        total = sum(w for _, w in choices)
+        for st, w in choices:
+            acc += w / total
+            if r <= acc:
+                picked = st
+                break
+
+        self.state = picked
+        chatter_on = self.save_data.get("chatter_mode", "occasional") != "off"
+        if picked == "walk":
+            self.vx = random.choice([-2.2, 2.2]) * self.scale
+            self.facing_left = self.vx < 0
+            self.state_until = now + random.uniform(5.0, 10.0)
+        elif picked == "reading":
+            self.state_until = now + random.uniform(8.0, 13.0)
+            if chatter_on and not self.bubble.visible and random.random() < 0.4:
+                self.say(random.choice(READING_QUOTES), duration_ms=4200)
+        elif picked == "sleepy":
+            self.state_until = now + random.uniform(10.0, 16.0)
+            if chatter_on and not self.bubble.visible and random.random() < 0.4:
+                self.say(random.choice(SLEEP_QUOTES), duration_ms=4200)
+        else:
+            self.state_until = now + random.uniform(6.0, 12.0)
+
+    def _schedule_next_tick(self):
+        self.root.after(55, self._tick)
+
+    def _tick(self):
+        self.anim_tick += 1
+        now = time.time()
+
+        if self.user_hidden or self.hidden_by_fullscreen:
+            self._schedule_next_tick()
+            return
+
+        wl, wt, wr, wb = get_work_area()
+        ground_y = wb - self.win_h
+
+        # 🛸 外星飞碟空降登场动画
+        if self.state == "ufo_arrive":
+            dt = now - self.ufo_start_time
+            fly_dur = 1.65
+            land_dur = 0.55
+            if dt < fly_dur:
+                u = dt / fly_dur
+                ease = 1.0 - (1.0 - u) ** 3
+                self.x = self.ufo_from_x + (self.ufo_to_x - self.ufo_from_x) * ease
+                hover_wave = math.sin(dt * 8.5) * 10.0 * (1.0 - u * 0.5)
+                self.y = self.ufo_from_y + (self.ufo_to_y - 26.0 - self.ufo_from_y) * ease + hover_wave
+                # 根据飞行方向微微倾角
+                dir_sign = -1.0 if self.ufo_to_x >= self.ufo_from_x else 1.0
+                self.ufo_tilt = dir_sign * 10.0 * (1.0 - u * 0.65)
+                if self.anim_tick % 2 == 0:
+                    self.spawn_particles(["✦", "✧", "★"], "#8CB8F2", count=1)
+                self._apply_geometry()
+            elif dt < fly_dur + land_dur:
+                u = (dt - fly_dur) / land_dur
+                ease = 1.0 - (1.0 - u) ** 2
+                self.x = self.ufo_to_x
+                self.y = (self.ufo_to_y - 26.0) + 26.0 * ease
+                self.ufo_tilt *= 0.72
+                if self.anim_tick % 3 == 0:
+                    self.spawn_particles(["✦", "♡"], "#FF7AA2", count=1)
+                self._apply_geometry()
+            else:
+                self.x = self.ufo_to_x
+                self.y = self.ufo_to_y
+                self.ufo_tilt = 0.0
+                self.state = "idle"
+                self.bounce_ticks = 6
+                self.state_until = now + random.uniform(7, 12)
+                self._apply_geometry()
+                self.spawn_particles(["✦", "♥", "★"], "#FF7AA2", count=7)
+                if not self._startup_done:
+                    self._startup_done = True
+                    self._startup_greeting()
+                else:
+                    self.say(random.choice(UFO_ARRIVE_QUOTES), duration_ms=4600)
+
+        # 🛸 外星飞碟加速返航退出动画
+        elif self.state == "ufo_depart":
+            dt = now - self.ufo_start_time
+            hover_dur = 0.65
+            fly_dur = 1.35
+            if dt < hover_dur:
+                u = dt / hover_dur
+                ease = 1.0 - (1.0 - u) ** 2
+                self.x = self.ufo_from_x + math.sin(dt * 12.0) * 5.0
+                self.y = self.ufo_from_y - 38.0 * ease
+                self.ufo_tilt = math.sin(dt * 10.0) * 5.0
+                if self.anim_tick % 3 == 0:
+                    self.spawn_particles(["✦", "♡"], "#FF7AA2", count=1)
+                self._apply_geometry()
+            elif dt < hover_dur + fly_dur:
+                u = (dt - hover_dur) / fly_dur
+                accel = u ** 2.3
+                start_y = self.ufo_from_y - 38.0
+                self.x = self.ufo_from_x + (self.ufo_to_x - self.ufo_from_x) * accel
+                self.y = start_y + (self.ufo_to_y - start_y) * accel
+                dir_sign = -1.0 if self.ufo_to_x >= self.ufo_from_x else 1.0
+                self.ufo_tilt = dir_sign * (6.0 + 6.0 * u)
+                if self.anim_tick % 2 == 0:
+                    self.spawn_particles(["✦", "✧", "★"], "#8CB8F2", count=2)
+                self._apply_geometry()
+            else:
+                self._finalize_quit()
+                return
+
+        elif self.state == "fall":
+            self.vy += 2.3
+            self.y += self.vy
+            if self.y >= ground_y:
+                self.y = float(ground_y)
+                self.vy = 0.0
+                self.state = "idle"
+                self.bounce_ticks = 5
+                self.state_until = now + random.uniform(6, 10)
+                self.say(random.choice(LAND_QUOTES), duration_ms=2500)
+                self._save_progress()
+            self._apply_geometry()
+
+        elif self.state == "walk" and not self.dragging:
+            self.x += self.vx
+            if self.x <= wl + 4:
+                self.x = float(wl + 4)
+                self.vx = abs(self.vx)
+                self.facing_left = False
+            elif self.x >= wr - self.win_w - 4:
+                self.x = float(wr - self.win_w - 4)
+                self.vx = -abs(self.vx)
+                self.facing_left = True
+            self._apply_geometry()
+            if now >= self.state_until:
+                self._choose_next_ai_state()
+
+        elif not self.dragging and self.state in ("idle", "milktea", "reading", "sleepy"):
+            if self.state == "sleepy" and self.anim_tick % 24 == 0:
+                self.spawn_particles(["Z", "z"], "#8DA6D9", count=1)
+            elif self.state == "reading" and self.anim_tick % 20 == 0:
+                self.spawn_particles(["✦", "·"], "#F2729B", count=1)
+            elif self.state == "milktea" and self.anim_tick % 16 == 0:
+                self.spawn_particles(["♡", "✦"], "#FF7AA2", count=1)
+
+            if now >= self.state_until:
+                self._choose_next_ai_state()
+
+        sprite_name = self._get_sprite_key()
+        if self.state in ("ufo_arrive", "ufo_depart"):
+            idx = int(round(self.ufo_tilt / 4.0)) + 3
+            idx = max(0, min(6, idx))
+            photo = self._get_animated_photo("ufo", self.facing_left, "swing", idx)
+        elif self.dragging:
+            idx = int(round(self.swing_angle / 4.0)) + 3
+            idx = max(0, min(6, idx))
+            photo = self._get_animated_photo("grabbed", self.facing_left, "swing", idx)
+            self.swing_angle *= 0.82
+        elif self.bounce_ticks > 0:
+            phase = 6 - self.bounce_ticks
+            self.bounce_ticks -= 1
+            photo = self._get_animated_photo(sprite_name, self.facing_left, "bounce", phase)
+        elif self.state == "walk":
+            phase = (self.anim_tick // 2) % 8
+            photo = self._get_animated_photo(sprite_name, self.facing_left, "walk", phase)
+        elif self.state == "sleepy":
+            phase = (self.anim_tick // 5) % 8
+            photo = self._get_animated_photo("sleepy", self.facing_left, "sleep", phase)
+        else:
+            phase = (self.anim_tick // 3) % 8
+            photo = self._get_animated_photo(sprite_name, self.facing_left, "breathe", phase)
+
+        self.current_photo = photo
+        self.canvas.itemconfig(self.sprite_item, image=photo)
+        self._update_particles()
+        self._schedule_next_tick()
+
+    def quit_app(self, immediate: bool = False):
+        if immediate or self.user_hidden or self.hidden_by_fullscreen:
+            self._finalize_quit()
+            return
+        if self.is_quitting:
+            return
+
+        # 退出前先保存真实落点坐标（避免把飞上天后的坐标写进存档）
+        if self.state == "ufo_arrive":
+            self.x, self.y = self.ufo_to_x, self.ufo_to_y
+        self._save_progress()
+
+        self.is_quitting = True
+        self.dragging = False
+        wl, wt, wr, wb = get_work_area()
+        self.ufo_from_x = self.x
+        self.ufo_from_y = self.y
+        mid_x = (wl + wr) / 2.0
+        if self.x <= mid_x:
+            self.ufo_to_x = min(wr + 60.0, self.x + 560.0)
+            self.facing_left = False
+        else:
+            self.ufo_to_x = max(wl - self.win_w - 60.0, self.x - 560.0)
+            self.facing_left = True
+        self.ufo_to_y = float(wt - self.win_h - 48)
+        self.ufo_start_time = time.time()
+        self.ufo_tilt = 0.0
+        self.state = "ufo_depart"
+
+        self.say(random.choice(UFO_DEPART_QUOTES), duration_ms=2100)
+        self.spawn_particles(["✦", "✧", "★"], "#8CB8F2", count=6)
+        self.audio.play_event("startup", fallback_sfx="pop.wav")
+
+    def _finalize_quit(self):
+        if not self.is_quitting:
+            self._save_progress()
+        self.audio.stop()
+        if self.tray:
+            self.tray.stop()
+        try:
+            self.notes._save_notes()
+        except Exception:
+            pass
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+    def run(self):
+        self.root.mainloop()
+
+
+if __name__ == "__main__":
+    pet = XiaozhiyuPet()
+    pet.run()

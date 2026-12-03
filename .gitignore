@@ -1,0 +1,27 @@
+# Python 缓存与打包临时目录
+__pycache__/
+*.py[cod]
+*$py.class
+build/
+dist/
+release_out/
+installer_build/
+*.spec
+
+# 个人存档、便签与大模型 API 密钥（严禁上传至 GitHub）
+pet_save.json
+pet_notes.json
+pet_ai_config.json
+_tmp_*.json
+
+# 本地语音文件与自动生成的提示音（保留 voices/使用说明.txt）
+voices/_sfx/
+voices/*/*.mp3
+voices/*/*.wav
+voices/*/*.wma
+voices/*/*.m4a
+
+# 宣传视频大体积成品与中间音轨（保留渲染源码脚本）
+*.mp4
+promo_video/promo_bgm.wav
+promo_video/*.log
