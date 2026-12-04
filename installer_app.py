@@ -238,8 +238,8 @@ class InstallerWizard:
         self._draw_prog(0.0)
 
         # 底部操作按钮
-        foot = tk.Frame(self.root, bg="#FFF6FA", padx=pad, pady=(0, pad))
-        foot.pack(fill=tk.X)
+        foot = tk.Frame(self.root, bg="#FFF6FA")
+        foot.pack(fill=tk.X, padx=pad, pady=(0, pad))
 
         self.btn_install = tk.Button(
             foot,
