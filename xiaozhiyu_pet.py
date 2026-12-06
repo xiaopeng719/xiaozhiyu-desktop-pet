@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-小只芋 (Satoimo) Windows 桌面宠物 v3（粉丝向完整版）
+小只芋 Windows 桌面宠物 v3（粉丝向完整版）
 核心特性：
 - 3 套官方造型自由切换（天使猫猫 / 白蓝 X 纽扣猫耳兜帽 / 完整直双马尾冷酷枪女）+ 4 套互动立绘
 - B站直播间 (25252667) 实时开播监测 + 🔴 LIVE 徽章一键直达 + 10 点早播迟到大王彩蛋
@@ -510,7 +510,7 @@ class ProfileWindow:
         info.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         tk.Label(
             info,
-            text="小只芋 (Satoimo)",
+            text="小只芋",
             font=("Microsoft YaHei UI", 13, "bold"),
             fg="#4A2535",
             bg="#FFE6F0",

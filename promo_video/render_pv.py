@@ -365,7 +365,7 @@ class PVRenderer:
             draw_speech_bubble(d, rcx, 316, "早安芋友！天使猫猫降临你的桌面啦~", scale=min(1.0, bp))
 
         # 底部装饰英文标语
-        d.text((116, 985), "SATOIMO DESKTOP PET  //  UID 375191059  ·  LIVE 25252667", font=get_font(FONT_REG, 20), fill=(176, 128, 150))
+        d.text((116, 985), "XIAOZHIYU DESKTOP PET  //  UID 375191059  ·  LIVE 25252667", font=get_font(FONT_REG, 20), fill=(176, 128, 150))
         return frame
 
     def render_scene_2(self, lt: float, t: float) -> Image.Image:

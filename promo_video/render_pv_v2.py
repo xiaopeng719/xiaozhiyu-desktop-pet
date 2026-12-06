@@ -346,7 +346,7 @@ class PVRendererV2:
                 cx1 = int(170 - (1.0 - a) * 60)
                 draw_card(d, cx1, 210, cx1 + 930, 740, radius=36, fill=WHITE, border=BORDER_PINK)
                 draw_pill(d, cx1 + 48, 258, "Windows 桌面宠物 · v1.1.0 全新发布", get_font(FONT_BOLD, 22), PINK_SOFT, PINK_DEEP, pad_x=22, pad_y=9)
-                d.text((cx1 + 48, 336), "小只芋 (Satoimo)", font=get_font(FONT_BOLD, 68), fill=PLUM, anchor="lt")
+                d.text((cx1 + 48, 336), "小只芋桌宠", font=get_font(FONT_BOLD, 68), fill=PLUM, anchor="lt")
                 d.text((cx1 + 48, 424), "把天使猫猫接回你的电脑桌面！", font=get_font(FONT_BOLD, 34), fill=PINK_DEEP, anchor="lt")
                 d.text((cx1 + 48, 488), "三造型全动作 · 气泡内联 AI 对话 · 微博扫码推送", font=get_font(FONT_REG, 26), fill=PLUM_SOFT, anchor="lt")
                 d.text((cx1 + 48, 532), "可扩展原声按钮板 · 重装升级好感度永不清零", font=get_font(FONT_REG, 26), fill=PLUM_SOFT, anchor="lt")
