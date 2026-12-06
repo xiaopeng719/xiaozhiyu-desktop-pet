@@ -9,6 +9,9 @@ Windows 系统集成模块：
 """
 
 import ctypes
+import json
+import os
+import shutil
 import sys
 import threading
 import winreg
@@ -73,6 +76,90 @@ SHELL_CLASSES = {
 
 AUTOSTART_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTOSTART_VALUE_NAME = "XiaozhiyuDesktopPet"
+USER_DATA_DIR_NAME = "XiaozhiyuPet"
+USER_DATA_FILES = (
+    "pet_save.json",
+    "pet_notes.json",
+    "pet_ai_config.json",
+    "pet_weibo_config.json",
+)
+
+
+def _read_save_affection(path: Path) -> int:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return int(data.get("affection", 0)) if isinstance(data, dict) else 0
+    except Exception:
+        return -1
+
+
+def resolve_user_data_dir(
+    app_dir: Path,
+    roaming_base: Optional[Path] = None,
+    legacy_dirs: Optional[Tuple[Path, ...]] = None,
+) -> Path:
+    """
+    获取独立于程序安装目录的用户数据目录（默认 %APPDATA%\\XiaozhiyuPet）：
+    - 这样无论重装、覆盖更新、先卸载再安装，还是换新目录解压便携版，好感度、便签、提醒、AI 配置与微博登录都不会清零。
+    - 若用户主动在程序目录放置 portable.flag，则切换为单目录 U 盘便携隔离模式。
+    - 首次升级时，自动从旧版程序目录或默认安装目录无损迁移已有存档与配置。
+    """
+    if (app_dir / "portable.flag").exists():
+        return app_dir
+
+    if roaming_base is not None:
+        base = roaming_base
+    else:
+        appdata = os.environ.get("APPDATA", "").strip()
+        base = Path(appdata) if appdata else (Path.home() / "AppData" / "Roaming")
+
+    data_dir = base / USER_DATA_DIR_NAME
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        # 确认目录可读可写（受限环境下自动回退到程序目录）
+        probe = data_dir / ".write_probe"
+        probe.write_text("", encoding="utf-8")
+        probe.unlink()
+    except Exception:
+        return app_dir
+
+    # 收集可能的旧版存档目录（当前程序目录 + 旧版安装向导默认目录）
+    candidates = []
+    if legacy_dirs is not None:
+        candidates.extend(legacy_dirs)
+    else:
+        candidates.append(app_dir)
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app:
+            candidates.append(Path(local_app) / USER_DATA_DIR_NAME)
+
+    unique_legacy = []
+    for d in candidates:
+        try:
+            rd = d.resolve()
+            if rd != data_dir.resolve() and rd not in unique_legacy and rd.exists():
+                unique_legacy.append(rd)
+        except Exception:
+            pass
+
+    for fname in USER_DATA_FILES:
+        dst = data_dir / fname
+        try:
+            if dst.exists():
+                continue
+        except Exception:
+            continue
+        found = [d / fname for d in unique_legacy if (d / fname).exists()]
+        if not found:
+            continue
+        if fname == "pet_save.json" and len(found) > 1:
+            found.sort(key=_read_save_affection, reverse=True)
+        try:
+            shutil.copy2(found[0], dst)
+        except Exception:
+            pass
+
+    return data_dir
 
 
 def enable_dpi_awareness():
@@ -247,6 +334,8 @@ class TrayController:
         on_toggle_autostart: Callable[[], None],
         on_quit: Callable[[], None],
         get_state: Callable[[], dict],
+        on_open_weibo: Optional[Callable[[], None]] = None,
+        on_open_soundboard: Optional[Callable[[], None]] = None,
     ):
         self.dispatch = dispatch
         self.get_state = get_state
@@ -280,9 +369,19 @@ class TrayController:
                 call_ui(on_open_live),
             ),
             pystray.MenuItem("🏠 前往B站『小只芋』的个人空间", call_ui(on_open_space)),
+            *(
+                [pystray.MenuItem("🐦 打开小只芋微博主页", call_ui(on_open_weibo))]
+                if on_open_weibo is not None
+                else []
+            ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("💬 和小只芋 AI 聊天", call_ui(on_open_ai_chat)),
             pystray.MenuItem("📊 芋友档案 & 控制面板", call_ui(on_open_profile)),
+            *(
+                [pystray.MenuItem("🎵 小只芋声音按钮板", call_ui(on_open_soundboard))]
+                if on_open_soundboard is not None
+                else []
+            ),
             pystray.MenuItem("⏰ 提醒与专注中心", call_ui(on_open_reminders)),
             pystray.MenuItem("📝 小只芋桌面便签", call_ui(on_open_notes)),
             pystray.Menu.SEPARATOR,

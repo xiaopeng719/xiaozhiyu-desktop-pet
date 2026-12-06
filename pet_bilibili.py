@@ -83,14 +83,14 @@ class BilibiliLiveMonitor:
                     lambda: self.on_status_update(live_now, title, area, just_went_live, manual)
                 )
 
-                # 周一至周六 10:05 ~ 10:35 若确认未开播，触发每日一次「早播迟到大王」彩蛋
+                # 周一至周六 10:05 ~ 10:09 若确认未开播，触发每日一次「早播迟到大王」彩蛋（10:10 起交由自动查微博逻辑接管）
                 if not live_now:
                     now = datetime.datetime.now()
                     today_s = now.date().isoformat()
                     if (
                         now.weekday() < 6
                         and now.hour == 10
-                        and 5 <= now.minute <= 35
+                        and 5 <= now.minute < 10
                         and self._late_egg_date != today_s
                     ):
                         self._late_egg_date = today_s

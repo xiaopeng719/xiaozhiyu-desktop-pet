@@ -6,7 +6,7 @@
 - B站直播间 (25252667) 实时开播监测 + 🔴 LIVE 徽章一键直达 + 10 点早播迟到大王彩蛋
 - 全屏游戏/视频自动隐身 + 鼠标穿透防误触 + Windows 系统托盘图标 + 开机自启
 - 分部位触摸互动（呆毛 / 猫耳 / 头侧小翅膀 / 脸颊 / 身体）+ 生日(7/5)与出道纪念日(12/24)彩蛋
-- 本地语音包系统（voices/ 文件夹支持自放 .mp3/.wav 切片）+ 轻柔内置提示音
+- 可扩展声音按钮系统（soundboard/ 新建文件夹即自动多一个同名声音按钮）+ 轻柔内置提示音
 - 统一「提醒与专注中心」（番茄钟 + 自定义倒计时 + 定时喝水/久坐提醒）+ 小只芋桌面便签本
 - 每陪伴 1 分钟 +1 好感 + 每日投喂/摸头限额 + 三档碎碎念频率 + 精简分层右键菜单
 """
@@ -15,10 +15,13 @@ import datetime
 import json
 import math
 import os
+import queue
 import random
+import re
 import sys
 import time
 import tkinter as tk
+import uuid
 import webbrowser
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
@@ -26,11 +29,21 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 from PIL import Image, ImageDraw, ImageTk
 
 from pet_ai import AIChatWindow
-from pet_audio import AudioManager
+from pet_audio import AudioManager, SoundboardWindow
 from pet_bilibili import (
     BILIBILI_LIVE_URL,
     BILIBILI_SPACE_URL,
     BilibiliLiveMonitor,
+)
+from pet_weibo import (
+    WEIBO_POLL_INTERVAL_MS,
+    WEIBO_PROFILE_URL,
+    WeiboMonitor,
+    WeiboPost,
+    WeiboSettingsDialog,
+    format_weibo_snippet,
+    is_newer_post,
+    should_run_nolive_weibo_check,
 )
 from pet_dialogue import (
     CAKE_QUOTES,
@@ -68,6 +81,7 @@ from pet_system import (
     get_toplevel_hwnd,
     get_work_area,
     is_another_app_fullscreen,
+    resolve_user_data_dir,
     set_autostart_enabled,
     set_window_click_through,
 )
@@ -82,7 +96,9 @@ else:
     BUNDLE_DIR = APP_DIR
 
 ASSETS_DIR = (APP_DIR / "assets") if (APP_DIR / "assets").exists() else (BUNDLE_DIR / "assets")
-SAVE_PATH = APP_DIR / "pet_save.json"
+DATA_DIR = resolve_user_data_dir(APP_DIR)
+SAVE_PATH = DATA_DIR / "pet_save.json"
+WEIBO_CONFIG_PATH = DATA_DIR / "pet_weibo_config.json"
 
 # 好感度获取与每日投喂/互动限制配置
 COMPANION_INTERVAL_MS = 60_000  # 每陪伴 1 分钟增加 1 点好感度
@@ -161,13 +177,19 @@ class SpeechBubble:
         self.canvas.bind("<Button-1>", self._on_click)
 
         self.visible = False
+        self.input_mode = False
         self.hide_after_id: Optional[str] = None
         self.on_click_action: Optional[Callable[[], None]] = None
+        self.on_submit_action: Optional[Callable[[str], None]] = None
+        self.input_text: Optional[tk.Text] = None
         self.width = 240
         self.height = 76
         self.text_font = ("Microsoft YaHei UI", 10)
 
     def _on_click(self, _event=None):
+        if self.input_mode:
+            self._focus_input()
+            return
         action = self.on_click_action
         self.hide()
         if action:
@@ -175,6 +197,25 @@ class SpeechBubble:
                 action()
             except Exception:
                 pass
+
+    def _focus_input(self):
+        if self.input_mode and self.input_text and tk.Text.winfo_exists(self.input_text):
+            try:
+                self.win.focus_force()
+                self.input_text.focus_set()
+            except Exception:
+                pass
+
+    def _destroy_input(self):
+        if self.input_text is not None:
+            try:
+                if tk.Text.winfo_exists(self.input_text):
+                    self.input_text.destroy()
+            except Exception:
+                pass
+            self.input_text = None
+        self.input_mode = False
+        self.on_submit_action = None
 
     def _draw_rounded_rect(self, x1, y1, x2, y2, r, **kwargs):
         pts = [
@@ -193,53 +234,9 @@ class SpeechBubble:
         ]
         return self.canvas.create_polygon(pts, smooth=True, **kwargs)
 
-    def show(
-        self,
-        text: str,
-        anchor_cx: int,
-        anchor_top_y: int,
-        duration_ms: int = 4600,
-        topmost: bool = True,
-        on_click: Optional[Callable[[], None]] = None,
-    ):
-        if self.hide_after_id:
-            try:
-                self.win.after_cancel(self.hide_after_id)
-            except Exception:
-                pass
-            self.hide_after_id = None
-
-        self.on_click_action = on_click
-        self.win.attributes("-topmost", topmost)
-        self.canvas.delete("all")
-
-        dpi_scale = max(1.0, self.win.winfo_fpixels("1i") / 96.0)
-        max_text_w = int(240 * dpi_scale)
-        pad_x = int(16 * dpi_scale)
-        pad_y = int(12 * dpi_scale)
-        tail_h = int(10 * dpi_scale)
-
-        tmp_id = self.canvas.create_text(
-            0, 0,
-            text=text,
-            font=self.text_font,
-            width=max_text_w,
-            anchor="nw",
-            fill="#4A2535",
-        )
-        bbox = self.canvas.bbox(tmp_id)
-        self.canvas.delete(tmp_id)
-        if not bbox:
-            tw, th = int(120 * dpi_scale), int(24 * dpi_scale)
-        else:
-            tw = max(int(72 * dpi_scale), bbox[2] - bbox[0])
-            th = max(int(22 * dpi_scale), bbox[3] - bbox[1])
-
-        bw = tw + pad_x * 2
-        bh = th + pad_y * 2
+    def _draw_bubble_shell(self, bw: int, bh: int, tail_h: int):
         total_w = bw + 8
         total_h = bh + tail_h + 8
-
         self.width = total_w
         self.height = total_h
         self.canvas.configure(width=total_w, height=total_h)
@@ -268,6 +265,54 @@ class SpeechBubble:
         )
         self.canvas.create_oval(10, 9, 15, 14, fill="#F5A3BE", outline="")
 
+    def show(
+        self,
+        text: str,
+        anchor_cx: int,
+        anchor_top_y: int,
+        duration_ms: int = 4600,
+        topmost: bool = True,
+        on_click: Optional[Callable[[], None]] = None,
+    ):
+        if self.hide_after_id:
+            try:
+                self.win.after_cancel(self.hide_after_id)
+            except Exception:
+                pass
+            self.hide_after_id = None
+
+        self._destroy_input()
+        self.on_click_action = on_click
+        self.win.attributes("-topmost", topmost)
+        self.canvas.configure(cursor="hand2")
+        self.canvas.delete("all")
+
+        dpi_scale = max(1.0, self.win.winfo_fpixels("1i") / 96.0)
+        max_text_w = int(248 * dpi_scale)
+        pad_x = int(16 * dpi_scale)
+        pad_y = int(12 * dpi_scale)
+        tail_h = int(10 * dpi_scale)
+
+        tmp_id = self.canvas.create_text(
+            0, 0,
+            text=text,
+            font=self.text_font,
+            width=max_text_w,
+            anchor="nw",
+            fill="#4A2535",
+        )
+        bbox = self.canvas.bbox(tmp_id)
+        self.canvas.delete(tmp_id)
+        if not bbox:
+            tw, th = int(120 * dpi_scale), int(24 * dpi_scale)
+        else:
+            tw = max(int(72 * dpi_scale), bbox[2] - bbox[0])
+            th = max(int(22 * dpi_scale), bbox[3] - bbox[1])
+
+        bw = tw + pad_x * 2
+        bh = th + pad_y * 2
+        self._draw_bubble_shell(bw, bh, tail_h)
+
         self.canvas.create_text(
             4 + pad_x,
             4 + pad_y,
@@ -282,6 +327,93 @@ class SpeechBubble:
         self.win.deiconify()
         self.visible = True
         self.hide_after_id = self.win.after(duration_ms, self.hide)
+
+    def show_input(
+        self,
+        anchor_cx: int,
+        anchor_top_y: int,
+        on_submit: Callable[[str], None],
+        topmost: bool = True,
+    ):
+        """在同款粉白圆角对话气泡中打开空白输入态，Enter 直接发送，Esc 或右上角 × 关闭"""
+        if self.hide_after_id:
+            try:
+                self.win.after_cancel(self.hide_after_id)
+            except Exception:
+                pass
+            self.hide_after_id = None
+
+        self._destroy_input()
+        self.on_click_action = None
+        self.on_submit_action = on_submit
+        self.input_mode = True
+        self.win.attributes("-topmost", topmost)
+        self.canvas.configure(cursor="xterm")
+        self.canvas.delete("all")
+
+        dpi_scale = max(1.0, self.win.winfo_fpixels("1i") / 96.0)
+        pad_x = int(16 * dpi_scale)
+        pad_y = int(12 * dpi_scale)
+        tail_h = int(10 * dpi_scale)
+        input_w = int(236 * dpi_scale)
+        input_h = int(44 * dpi_scale)
+        bw = input_w + pad_x * 2
+        bh = input_h + pad_y * 2
+        self._draw_bubble_shell(bw, bh, tail_h)
+
+        # 右上角极简淡色关闭叉号，不破坏空白气泡纯洁观感
+        close_id = self.canvas.create_text(
+            bw - int(4 * dpi_scale),
+            int(12 * dpi_scale),
+            text="×",
+            font=("Microsoft YaHei UI", 10, "bold"),
+            fill="#D4A2B5",
+            anchor="center",
+        )
+        self.canvas.tag_bind(close_id, "<Button-1>", lambda _e: self.hide())
+
+        txt = tk.Text(
+            self.canvas,
+            font=self.text_font,
+            bg="#FFF8FB",
+            fg="#4A2535",
+            insertbackground="#D95380",
+            selectbackground="#FFD4E5",
+            selectforeground="#4A2535",
+            bd=0,
+            highlightthickness=0,
+            wrap=tk.WORD,
+            undo=True,
+        )
+        self.input_text = txt
+        self.canvas.create_window(
+            4 + pad_x,
+            4 + pad_y,
+            window=txt,
+            anchor="nw",
+            width=input_w,
+            height=input_h,
+        )
+
+        def _handle_return(event):
+            if event.state & 0x0001:  # Shift+Enter 换行
+                return None
+            content = txt.get("1.0", "end-1c").strip()
+            cb = self.on_submit_action
+            self.hide()
+            if content and cb:
+                cb(content)
+            return "break"
+
+        txt.bind("<Return>", _handle_return)
+        txt.bind("<Escape>", lambda _e: (self.hide(), "break")[1])
+        txt.bind("<Button-1>", lambda _e: self._focus_input())
+
+        self.reposition(anchor_cx, anchor_top_y)
+        self.win.deiconify()
+        self.win.lift()
+        self.visible = True
+        self.win.after(15, self._focus_input)
 
     def reposition(self, anchor_cx: int, anchor_top_y: int):
         wl, wt, wr, wb = get_work_area()
@@ -298,6 +430,7 @@ class SpeechBubble:
             except Exception:
                 pass
             self.hide_after_id = None
+        self._destroy_input()
         self.on_click_action = None
         self.win.withdraw()
         self.visible = False
@@ -315,6 +448,7 @@ class ProfileWindow:
         self.lbl_title: Optional[tk.Label] = None
         self.lbl_stats: Optional[tk.Label] = None
         self.lbl_live: Optional[tk.Label] = None
+        self.lbl_weibo: Optional[tk.Label] = None
         self.lbl_tools: Optional[tk.Label] = None
         self.prog_canvas: Optional[tk.Canvas] = None
         self._last_ratio: float = 0.0
@@ -384,7 +518,7 @@ class ProfileWindow:
         ).pack(fill=tk.X)
         tk.Label(
             info,
-            text="B站个人势 · 天使猫猫 · 158cm(不含呆毛)",
+            text="B站个人势 · 天使猫猫 · 158cm(含呆毛)",
             font=("Microsoft YaHei UI", 9),
             fg="#7A495D",
             bg="#FFE6F0",
@@ -401,6 +535,20 @@ class ProfileWindow:
         )
         self.lbl_live.pack(fill=tk.X, pady=(3, 0))
         self.lbl_live.bind("<Button-1>", lambda _e: self.pet.open_live_room())
+
+        self.lbl_weibo = tk.Label(
+            info,
+            text="",
+            font=("Microsoft YaHei UI", 8),
+            fg="#7A495D",
+            bg="#FFE6F0",
+            anchor="w",
+            cursor="hand2",
+            wraplength=int(270 * dpi_scale),
+            justify=tk.LEFT,
+        )
+        self.lbl_weibo.pack(fill=tk.X, pady=(2, 0))
+        self.lbl_weibo.bind("<Button-1>", lambda _e: self.pet.open_weibo_profile())
 
         # 好感度 & 芋友称号卡片
         card = tk.Frame(
@@ -530,11 +678,68 @@ class ProfileWindow:
             padx=int(8 * dpi_scale),
             pady=int(6 * dpi_scale),
             cursor="hand2",
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+        tk.Button(
+            tool_btns,
+            text="🎵 声音按钮",
+            command=self.pet.soundboard.show,
+            font=("Microsoft YaHei UI", 9, "bold"),
+            bg="#FFE8F2",
+            fg="#B83B68",
+            activebackground="#F9BBD1",
+            bd=0,
+            padx=int(8 * dpi_scale),
+            pady=int(6 * dpi_scale),
+            cursor="hand2",
+        ).pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(4, 0))
+
+        # 微博快捷跳转与检测按钮行
+        weibo_btns = tk.Frame(tools_card, bg="#FFFFFF")
+        weibo_btns.pack(fill=tk.X, pady=(int(6 * dpi_scale), 0))
+        tk.Button(
+            weibo_btns,
+            text="🐦 跳转小只芋微博",
+            command=self.pet.open_weibo_profile,
+            font=("Microsoft YaHei UI", 9, "bold"),
+            bg="#FFE8D6",
+            fg="#8C3B10",
+            activebackground="#FFD5B8",
+            activeforeground="#8C3B10",
+            bd=0,
+            padx=int(8 * dpi_scale),
+            pady=int(6 * dpi_scale),
+            cursor="hand2",
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        tk.Button(
+            weibo_btns,
+            text="🔍 查最新微博",
+            command=self.pet.manual_check_weibo,
+            font=("Microsoft YaHei UI", 9, "bold"),
+            bg="#FFDBE8",
+            fg="#4A2535",
+            activebackground="#F9BBD1",
+            bd=0,
+            padx=int(8 * dpi_scale),
+            pady=int(6 * dpi_scale),
+            cursor="hand2",
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+        tk.Button(
+            weibo_btns,
+            text="📱 扫码登录微博",
+            command=self.pet.weibo_settings.show,
+            font=("Microsoft YaHei UI", 9, "bold"),
+            bg="#F6E8EE",
+            fg="#5A3343",
+            activebackground="#EAD2DD",
+            bd=0,
+            padx=int(8 * dpi_scale),
+            pady=int(6 * dpi_scale),
+            cursor="hand2",
         ).pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(4, 0))
 
         tk.Label(
             win,
-            text="提示：点呆毛/猫耳/小翅膀/脸颊有不同反应 · 右下角系统托盘可随时显隐或取消鼠标穿透",
+            text="提示：单击摸摸头 · 双击弹出空白聊天气泡和 AI 对话（点击回复气泡可继续回复）",
             font=("Microsoft YaHei UI", 8),
             fg="#966176",
             bg="#FFF5F9",
@@ -594,10 +799,20 @@ class ProfileWindow:
             else:
                 self.lbl_live.config(text="📺 B站直播间 (25252667) · 暂未开播 (点此查看)", fg="#966176")
 
+        if self.lbl_weibo:
+            last_wb_text = str(data.get("last_weibo_text", "")).strip()
+            if last_wb_text:
+                short_wb = format_weibo_snippet(last_wb_text, max_len=28)
+                self.lbl_weibo.config(text=f"🐦 最新微博：{short_wb} (点此逛主页)", fg="#8C3B10")
+            elif not self.pet.weibo_monitor.config.is_logged_in():
+                self.lbl_weibo.config(text="🐦 小只芋微博 · 扫码登录即可自动推送动态 (点此逛主页)", fg="#966176")
+            else:
+                self.lbl_weibo.config(text="🐦 小只芋微博主页 · 每小时检测动态 (点此打开)", fg="#8C3B10")
+
         rem_tea = max(0, DAILY_MILKTEA_LIMIT - data["daily_milktea"])
         rem_cake = max(0, DAILY_CAKE_LIMIT - data["daily_cake"])
         rem_pat = max(0, DAILY_HEADPAT_LIMIT - data["daily_headpat"])
-        voice_cnt = self.pet.audio.count_custom_voices()
+        clip_cnt = self.pet.audio.count_soundboard_clips()
         self.lbl_stats.config(
             text=(
                 f"当前形态：{form_name}   |   "
@@ -605,7 +820,7 @@ class ProfileWindow:
                 f"🧋 累计奶茶：{data['milktea_count']} 杯   |   "
                 f"💕 摸摸头：{data['headpat_count']} 次   |   "
                 f"🍅 专注：{data['pomodoro_count']} 次   |   "
-                f"🎵 自定义语音：{voice_cnt} 条\n"
+                f"🎵 声音素材：{clip_cnt} 条\n"
                 f"📅 今日剩余加好感：奶茶 {rem_tea}/{DAILY_MILKTEA_LIMIT} · "
                 f"蛋糕 {rem_cake}/{DAILY_CAKE_LIMIT} · 摸头 {rem_pat}/{DAILY_HEADPAT_LIMIT}"
             )
@@ -627,6 +842,8 @@ class XiaozhiyuPet:
 
     def __init__(self, enable_tray: bool = True, enable_network: bool = True):
         self.app_dir = APP_DIR
+        self.data_dir = DATA_DIR
+        self._ui_queue: "queue.Queue[Callable[[], None]]" = queue.Queue()
         self.root = tk.Tk()
         self.root.title("小只芋桌宠")
         self.root.overrideredirect(True)
@@ -636,11 +853,12 @@ class XiaozhiyuPet:
         self.save_data = self._load_save()
         self.root.attributes("-topmost", self.save_data["topmost"])
 
-        # 音频管理器（本地语音包 + 轻提示音）
+        # 音频管理器（可扩展声音按钮板 + 退出语音 + 轻柔提示音）
         self.audio = AudioManager(
             self.app_dir,
             volume=self.save_data.get("audio_volume", 70),
             enabled=self.save_data.get("audio_enabled", True),
+            bundle_dir=BUNDLE_DIR,
         )
 
         # 加载 7 套高分辨率透明 PNG
@@ -704,10 +922,13 @@ class XiaozhiyuPet:
         self.ufo_to_x: float = float(init_x)
         self.ufo_to_y: float = float(init_y)
         self.ufo_tilt: float = 0.0
+        self.ufo_depart_min_end: float = 0.0
         self._startup_done: bool = False
 
         # 拖拽与点击定位
         self.dragging: bool = False
+        self.turn_ticks: int = 0
+        self.turn_from_facing_left: bool = False
         self.press_root_x: int = 0
         self.press_root_y: int = 0
         self.press_canvas_x: int = 0
@@ -734,6 +955,7 @@ class XiaozhiyuPet:
         self.notes = StickyNotesWindow(self)
         self.reminders = ReminderCenterWindow(self)
         self.ai_chat = AIChatWindow(self)
+        self.soundboard = SoundboardWindow(self)
         self.profile = ProfileWindow(self)
 
         # B站实时开播监测器
@@ -742,6 +964,14 @@ class XiaozhiyuPet:
             on_status_update=self._on_live_status_update,
             on_late_egg=self._on_late_stream_egg,
         )
+
+        # 微博动态每小时监测器 + 设置窗口
+        self.weibo_monitor = WeiboMonitor(
+            config_path=WEIBO_CONFIG_PATH,
+            dispatch=self._dispatch_ui,
+            on_result=self._on_weibo_result,
+        )
+        self.weibo_settings = WeiboSettingsDialog(self)
 
         # 系统托盘图标
         self.tray: Optional[TrayController] = None
@@ -757,6 +987,8 @@ class XiaozhiyuPet:
                 on_open_reminders=self.reminders.show,
                 on_open_live=self.open_live_room,
                 on_open_space=self.open_bilibili_space,
+                on_open_weibo=self.open_weibo_profile,
+                on_open_soundboard=self.soundboard.show,
                 on_toggle_autostart=self.toggle_autostart,
                 on_quit=self.quit_app,
                 get_state=lambda: {
@@ -782,15 +1014,30 @@ class XiaozhiyuPet:
         self._schedule_chatter()
         self.root.after(COMPANION_INTERVAL_MS, self._companion_affection_tick)
         self._schedule_hydration()
+        self.root.after(15_000, self._scheduled_reminder_tick)
         self.root.after(FULLSCREEN_CHECK_MS, self._fullscreen_check_loop)
         if enable_network:
             self.root.after(3000, self._live_poll_loop)
+            self.root.after(10_000, self._weibo_startup_sync)
+            self.root.after(WEIBO_POLL_INTERVAL_MS, self._weibo_poll_loop)
 
     def _dispatch_ui(self, fn: Callable):
+        self._ui_queue.put(fn)
         try:
-            self.root.after(0, fn)
+            self.root.after(0, self._drain_ui_queue)
         except Exception:
             pass
+
+    def _drain_ui_queue(self):
+        while True:
+            try:
+                fn = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn()
+            except Exception:
+                pass
 
     def _today_str(self) -> str:
         return datetime.date.today().isoformat()
@@ -880,8 +1127,15 @@ class XiaozhiyuPet:
             "click_through": False,
             "live_monitor": True,
             "hydration_minutes": 45,
+            "scheduled_reminders": [],
             "audio_enabled": True,
             "audio_volume": 70,
+            "last_weibo_id": "",
+            "last_weibo_text": "",
+            "last_weibo_time": "",
+            "last_weibo_url": "",
+            "weibo_nolive_checked_date": "",
+            "streamed_today_date": "",
             "x": None,
             "y": None,
         }
@@ -915,8 +1169,17 @@ class XiaozhiyuPet:
             pass
 
     def _load_assets(self):
-        names = ["idle", "hooded", "milktea", "gunner", "reading", "sleepy", "grabbed", "ufo"]
-        for name in names:
+        required_names = [
+            "idle",
+            "hooded",
+            "gunner",
+            "milktea",
+            "reading",
+            "sleepy",
+            "grabbed",
+            "ufo",
+        ]
+        for name in required_names:
             p = ASSETS_DIR / f"{name}.png"
             if p.exists():
                 self.base_images[name] = Image.open(p).convert("RGBA")
@@ -925,6 +1188,31 @@ class XiaozhiyuPet:
                 d = ImageDraw.Draw(fallback)
                 d.ellipse([60, 60, 260, 260], fill=(255, 192, 212, 255), outline=(74, 37, 53, 255), width=6)
                 self.base_images[name] = fallback
+
+        # 各服装专属动作立绘（存在则自动启用，未生成时自动回退到基础动作立绘）
+        for action in ("grabbed", "milktea", "reading", "sleepy", "ufo"):
+            for form in ("hooded", "gunner"):
+                variant = f"{action}_{form}"
+                p = ASSETS_DIR / f"{variant}.png"
+                if p.exists():
+                    self.base_images[variant] = Image.open(p).convert("RGBA")
+
+        # 8 帧流畅左右交替散步精灵表（3 套服装各自独立）
+        self.walk_frame_counts: Dict[str, int] = {}
+        walk_sheets = {
+            "angel": ASSETS_DIR / "walk_sheet.png",
+            "hooded": ASSETS_DIR / "walk_sheet_hooded.png",
+            "gunner": ASSETS_DIR / "walk_sheet_gunner.png",
+        }
+        for form, sheet_path in walk_sheets.items():
+            if sheet_path.exists():
+                sheet = Image.open(sheet_path).convert("RGBA")
+                fh = sheet.height
+                n_frames = max(1, sheet.width // fh)
+                for idx in range(n_frames):
+                    frame = sheet.crop((idx * fh, 0, (idx + 1) * fh, fh))
+                    self.base_images[f"walk_{form}_{idx}"] = frame
+                self.walk_frame_counts[form] = n_frames
 
     def _rebuild_scale_metrics(self):
         self.sprite_cache.clear()
@@ -942,18 +1230,59 @@ class XiaozhiyuPet:
             self.pad_top + self.sprite_px // 2,
         )
 
+    def _get_action_sprite_key(self, action: str) -> str:
+        """按当前所穿服装返回对应动作立绘，确保所有动画与当前造型一致"""
+        form = self.save_data.get("form", "angel")
+        if form != "angel":
+            variant = f"{action}_{form}"
+            if variant in self.base_images:
+                return variant
+        return action if action in self.base_images else "idle"
+
+    def _get_grabbed_sprite_key(self) -> str:
+        """按当前所穿服装返回对应的被拎起/下落立绘，保证拖拽不串造型"""
+        return self._get_action_sprite_key("grabbed")
+
+    def _get_walk_sprite_key(self, phase: int) -> str:
+        """按当前造型返回 8 帧左右交替散步循环的对应帧"""
+        form = self.save_data.get("form", "angel")
+        count = self.walk_frame_counts.get(form, 0)
+        if count > 0:
+            key = f"walk_{form}_{phase % count}"
+            if key in self.base_images:
+                return key
+        if form in ("hooded", "gunner") and form in self.base_images:
+            return form
+        return "idle"
+
+    def _get_front_idle_key(self) -> str:
+        """返回当前服装的正面待机立绘（用于待机及转身过渡中间帧）"""
+        form = self.save_data.get("form", "angel")
+        if form == "gunner" and "gunner" in self.base_images:
+            return "gunner"
+        if form == "hooded" and "hooded" in self.base_images:
+            return "hooded"
+        return "idle"
+
+    def _trigger_turn(self, new_facing_left: Optional[bool] = None):
+        """触发丝滑转身过渡动画（经过正面微停再转向新方向，避免生硬瞬间镜像）"""
+        self.turn_from_facing_left = self.facing_left
+        if new_facing_left is not None:
+            self.facing_left = new_facing_left
+        self.turn_ticks = 5
+
     def _get_sprite_key(self) -> str:
         if self.state in ("ufo_arrive", "ufo_depart"):
-            return "ufo"
-        if self.state in ("idle", "walk"):
-            form = self.save_data.get("form", "angel")
-            if form == "gunner":
-                return "gunner"
-            if form == "hooded":
-                return "hooded"
-            return "idle"
-        if self.state == "fall":
-            return "grabbed"
+            return self._get_action_sprite_key("ufo")
+        if self.state == "walk":
+            phase = (self.anim_tick // 2) % 8
+            return self._get_walk_sprite_key(phase)
+        if self.state == "idle":
+            return self._get_front_idle_key()
+        if self.state in ("grabbed", "fall"):
+            return self._get_action_sprite_key("grabbed")
+        if self.state in ("milktea", "reading", "sleepy"):
+            return self._get_action_sprite_key(self.state)
         return self.state if self.state in self.base_images else "idle"
 
     def _get_animated_photo(self, sprite_name: str, facing_left: bool, mode: str, phase: int) -> ImageTk.PhotoImage:
@@ -979,14 +1308,23 @@ class XiaozhiyuPet:
             sy = 1.0 + 0.028 * t
             sx = 1.0 - 0.015 * t
         elif mode == "walk":
-            t = (phase / 8.0) * math.tau
-            hop = abs(math.sin(t))
-            dy = -int(round(hop * 9 * self.scale))
-            angle = math.sin(t) * 4.2
-            sy = 1.0 + 0.025 * hop
-            sx = 1.0 - 0.015 * hop
+            if sprite_name.startswith("walk_"):
+                # 8 帧精灵表已内置双腿交替、自然起伏与摆尾动画，直接锐利呈现避免二次旋转模糊
+                pass
+            else:
+                t = (phase / 8.0) * math.tau
+                hop = abs(math.sin(t))
+                dy = -int(round(hop * 10 * self.scale))
+                forward_lean = -2.2 if not facing_left else 2.2
+                angle = forward_lean + math.sin(t) * 2.6
+                sy = 1.0 + 0.030 * hop
+                sx = 1.0 - 0.018 * hop
         elif mode == "bounce":
             vals = [(1.08, 0.90, 0), (0.94, 1.09, -10), (1.04, 0.96, -3), (0.98, 1.03, -1), (1.01, 0.99, 0), (1.0, 1.0, 0)]
+            sx, sy, raw_dy = vals[min(phase, len(vals) - 1)]
+            dy = int(round(raw_dy * self.scale))
+        elif mode == "turn":
+            vals = [(0.82, 1.03, -2), (0.88, 1.04, -4), (0.95, 1.02, -3), (0.86, 1.03, -2), (0.96, 1.01, 0)]
             sx, sy, raw_dy = vals[min(phase, len(vals) - 1)]
             dy = int(round(raw_dy * self.scale))
         elif mode == "swing":
@@ -1031,6 +1369,8 @@ class XiaozhiyuPet:
             self.reminders.win,
             self.ai_chat.win,
             self.ai_chat.settings.win,
+            self.soundboard.win,
+            self.weibo_settings.win,
         ):
             if win is not None:
                 try:
@@ -1132,6 +1472,11 @@ class XiaozhiyuPet:
             return
 
         self._update_live_badge()
+        today_s = self._today_str()
+        if is_live and self.save_data.get("streamed_today_date") != today_s:
+            self.save_data["streamed_today_date"] = today_s
+            self._save_progress()
+
         self.profile.refresh()
         if self.tray:
             self.tray.update_tooltip(
@@ -1160,6 +1505,10 @@ class XiaozhiyuPet:
                 )
             else:
                 self.say("刚去 B 站直播间看了一眼，小只芋目前还没开播哦~", duration_ms=3800)
+
+        # 周一至周六 10:10 若仍未开播（周日休息不执行），自动查询小只芋最新微博
+        if not is_live:
+            self._maybe_trigger_nolive_weibo_check()
 
     def _on_late_stream_egg(self):
         if self.user_hidden or self.hidden_by_fullscreen:
@@ -1194,6 +1543,123 @@ class XiaozhiyuPet:
 
     def open_bilibili_space(self):
         webbrowser.open(BILIBILI_SPACE_URL)
+
+    # ==================== 微博动态每小时监测 & 10:10 未开播自动查询 ====================
+
+    def open_weibo_profile(self):
+        webbrowser.open(WEIBO_PROFILE_URL)
+
+    def open_weibo_url(self, url: str):
+        target = (url or "").strip()
+        webbrowser.open(target if target.startswith("http") else WEIBO_PROFILE_URL)
+
+    def _weibo_startup_sync(self):
+        if self.weibo_monitor.config.enabled:
+            self.weibo_monitor.check_async(reason="startup_sync")
+
+    def _weibo_poll_loop(self):
+        if self.weibo_monitor.config.enabled:
+            self.weibo_monitor.check_async(reason="hourly")
+        self.root.after(WEIBO_POLL_INTERVAL_MS, self._weibo_poll_loop)
+
+    def manual_check_weibo(self):
+        self.say("正在悄悄去微博看小只芋发了什么新消息……", duration_ms=2600)
+        self.weibo_monitor.check_async(reason="manual")
+
+    def _maybe_trigger_nolive_weibo_check(self, now: Optional[datetime.datetime] = None) -> bool:
+        """
+        小只芋每天早上 10 点直播：
+        周一至周六 10:10 起若仍未开播（星期天休息不执行），自动查询小只芋最新微博并播报。
+        """
+        if not self.weibo_monitor.config.enabled:
+            return False
+        now_dt = now or datetime.datetime.now()
+        if not should_run_nolive_weibo_check(
+            now=now_dt,
+            is_live=self.live_monitor.is_live,
+            streamed_today_date=str(self.save_data.get("streamed_today_date", "")),
+            weibo_nolive_checked_date=str(self.save_data.get("weibo_nolive_checked_date", "")),
+        ):
+            return False
+        self.save_data["weibo_nolive_checked_date"] = now_dt.date().isoformat()
+        self._save_progress()
+        self.weibo_monitor.check_async(reason="no_live_1010")
+        return True
+
+    def _on_weibo_result(self, post: Optional[WeiboPost], reason: str, error_code: str):
+        if post is not None:
+            prev_id = str(self.save_data.get("last_weibo_id", "")).strip()
+            has_new_post = is_newer_post(post.post_id, prev_id)
+
+            self.save_data["last_weibo_id"] = post.post_id
+            self.save_data["last_weibo_text"] = post.text
+            self.save_data["last_weibo_time"] = post.created_at
+            self.save_data["last_weibo_url"] = post.url
+            self._save_progress()
+            self.profile.refresh()
+
+            snippet = format_weibo_snippet(post.text, max_len=92)
+            time_tag = f"（{post.created_at}）" if post.created_at else ""
+            target_url = post.url or WEIBO_PROFILE_URL
+
+            if reason == "no_live_1010":
+                self.bounce_ticks = 6
+                if self.state == "sleepy":
+                    self.state = "idle"
+                self.say(
+                    f"⏰ 10:10 啦小只芋还没开播，我帮你查了她的最新微博{time_tag}：\n“{snippet}”\n(点我直达微博查看)",
+                    duration_ms=11000,
+                    on_click=lambda u=target_url: self.open_weibo_url(u),
+                )
+                self.spawn_particles(["🐦", "✦", "♡"], "#FF7AA2", count=6)
+            elif reason == "manual":
+                self.bounce_ticks = 5
+                self.say(
+                    f"🐦 小只芋最新微博{time_tag}：\n“{snippet}”\n(点我直达微博查看)",
+                    duration_ms=9500,
+                    on_click=lambda u=target_url: self.open_weibo_url(u),
+                )
+                self.spawn_particles(["🐦", "✦"], "#7EB6F5", count=5)
+            elif reason in ("hourly", "startup_sync") and has_new_post:
+                self.bounce_ticks = 6
+                if self.state == "sleepy":
+                    self.state = "idle"
+                self.say(
+                    f"🐦 小只芋发新微博啦！{time_tag}\n“{snippet}”\n(点我直达微博查看)",
+                    duration_ms=11000,
+                    on_click=lambda u=target_url: self.open_weibo_url(u),
+                )
+                self.spawn_particles(["🐦", "✦", "★", "♥"], "#FF7AA2", count=8)
+            return
+
+        # 拉取失败时的友好反馈
+        self.profile.refresh()
+        if reason == "no_live_1010":
+            if error_code == "need_auth":
+                self.say(
+                    "⏰ 10:10 啦小只芋今天还没开播！点我扫码登录微博就能自动帮你查最新微博，或右键直接打开微博主页~",
+                    duration_ms=9500,
+                    on_click=self.weibo_settings.show,
+                )
+            else:
+                self.say(
+                    "⏰ 10:10 啦小只芋今天还没开播！刚去查微博有点网络卡顿，点我直接打开小只芋微博主页看看吧~",
+                    duration_ms=8500,
+                    on_click=self.open_weibo_profile,
+                )
+        elif reason == "manual":
+            if error_code == "need_auth":
+                self.say(
+                    "🐦 还没有登录微博哦！点我弹出二维码，用手机微博扫一扫就能直接登录并自动读取小只芋最新微博~",
+                    duration_ms=8500,
+                    on_click=self.weibo_settings.show,
+                )
+            else:
+                self.say(
+                    "🐦 暂时连不上微博接口，点我直接用浏览器打开小只芋微博主页看看吧~",
+                    duration_ms=6500,
+                    on_click=self.open_weibo_profile,
+                )
 
     # ==================== 交互事件与分部位触摸 ====================
 
@@ -1262,7 +1728,7 @@ class XiaozhiyuPet:
         if self.click_timer is not None:
             self.root.after_cancel(self.click_timer)
             self.click_timer = None
-            self.do_headpat()
+            self.open_bubble_chat_input()
         else:
             self.click_timer = self.root.after(230, self._handle_single_click)
 
@@ -1281,58 +1747,60 @@ class XiaozhiyuPet:
         return "body"
 
     def _handle_single_click(self):
+        """单击小只芋：直接触发摸摸头互动"""
         self.click_timer = None
-        self.bounce_ticks = 6
-        if self.state == "sleepy":
+        if self.bubble.input_mode:
+            self.bubble.hide()
+        self.do_headpat()
+
+    def open_bubble_chat_input(self):
+        """双击小只芋或点击 AI 回复气泡：在同款对话气泡中弹出空白输入框直接聊天"""
+        if self.user_hidden or self.hidden_by_fullscreen:
+            return
+        if not self.ai_chat.client.is_configured():
+            self.say(
+                "还没有接入大模型 API 哦！点我打开 API 设置填好 Key，之后双击我就能在气泡里直接聊天啦~",
+                duration_ms=7000,
+                on_click=self.ai_chat.settings.show,
+            )
+            return
+
+        # 弹出输入气泡时停在原地面向用户
+        if self.state == "walk":
+            self._trigger_turn(False)
+        if self.state in ("walk", "sleepy"):
             self.state = "idle"
-            self.state_until = time.time() + 10
-            self.say("唔哇！被戳醒了！现在几点了，十点早播没迟到吧？！")
-            self.spawn_particles(["!", "✦", "?"], "#F2729B", count=4)
-            self.audio.play_event("poke")
-            return
+        self.state_until = time.time() + 18.0
 
-        form = self.save_data.get("form", "angel")
-        zone = self._detect_touch_zone(self.press_canvas_x, self.press_canvas_y)
-        self.audio.play_event("poke")
+        self.bubble.show_input(
+            anchor_cx=int(self.x + self.win_w // 2),
+            anchor_top_y=int(self.y + self.pad_top),
+            on_submit=self._on_bubble_chat_submit,
+            topmost=self.save_data["topmost"],
+        )
 
-        if zone == "ahoge":
-            if form == "hooded":
-                self.say("别戳兜帽上的猫耳和 X 纽扣眼啦，里面暖呼呼的超舒服~")
-                self.spawn_particles(["♡", "✦"], "#8CB8F2", count=4)
-            else:
-                self.say(random.choice(ZONE_AHOGE_QUOTES))
-                self.spawn_particles(["!", "⚡", "✦"], "#F2729B", count=4)
-            return
+    def _on_bubble_chat_submit(self, user_text: str):
+        """用户在空白气泡中按 Enter 发送后的 AI 对话处理"""
+        self.say("唔……让小只芋想一想…", duration_ms=15_000)
 
-        if zone == "ears":
-            if form == "hooded":
-                self.say("嘿嘿，隔着白蓝猫耳兜帽摸耳朵，感觉软绵绵的呢~")
-                self.spawn_particles(["♡", "♥"], "#8CB8F2", count=4)
-            else:
-                self.say(random.choice(ZONE_EARS_QUOTES))
-                self.spawn_particles(["♡", "♪", "♥"], "#FF7AA2", count=5)
-            return
+        def _on_reply(clean_reply: str, done_list: List[str]):
+            body = clean_reply
+            if done_list:
+                body = f"{clean_reply}\n✨ {'；'.join(done_list)}"
+            self.say(
+                body,
+                duration_ms=14_000,
+                on_click=self.open_bubble_chat_input,
+            )
 
-        if zone == "wings" and form != "hooded":
-            self.say(random.choice(ZONE_WINGS_QUOTES))
-            self.spawn_particles(["✦", "✧", "♪"], "#9BC4F5", count=5)
-            return
+        def _on_error(err_msg: str):
+            self.say(
+                f"信号好像断了一下：{err_msg}\n（点击气泡可重试）",
+                duration_ms=7000,
+                on_click=self.open_bubble_chat_input,
+            )
 
-        if zone == "face":
-            self.say(random.choice(ZONE_FACE_QUOTES))
-            self.spawn_particles(["♥", "♡"], "#FF7AA2", count=4)
-            return
-
-        # 身体及其他区域：按造型播放专属台词
-        if form == "gunner":
-            self.say(random.choice(POKE_QUOTES_GUNNER))
-            self.spawn_particles(["✦", "⚡", "★"], "#E65C8A", count=4)
-        elif form == "hooded":
-            self.say(random.choice(POKE_QUOTES_HOODED))
-            self.spawn_particles(["♥", "♡", "✦"], "#8CB8F2", count=5)
-        else:
-            self.say(random.choice(POKE_QUOTES_ANGEL))
-            self.spawn_particles(["♪", "✦", "♡"], "#F582A7", count=4)
+        self.ai_chat.send_from_bubble(user_text, on_reply=_on_reply, on_error=_on_error)
 
     def do_headpat(self):
         self._ensure_daily_reset()
@@ -1349,13 +1817,32 @@ class XiaozhiyuPet:
         else:
             self.say("头毛都被你揉乱啦~今天摸头加分已经上限了，不过继续摸也可以哦！")
         self.spawn_particles(["♥", "♡", "💕", "✦"], "#FF6B9D", count=7)
-        self.audio.play_event("headpat")
+        if not self.audio.play_soundboard("曼波", force=False):
+            self.audio.play_event("headpat")
         self._save_progress()
         self.profile.refresh()
 
+    def play_soundboard_button(self, folder_name: str) -> Optional[str]:
+        """点击声音按钮：随机播放对应文件夹里的音频，并配合小只芋欢快弹跳与音符粒子"""
+        stem = self.audio.play_soundboard(folder_name, force=True)
+        if stem:
+            self.bounce_ticks = 6
+            if self.state == "sleepy":
+                self.state = "idle"
+            self.spawn_particles(["🎵", "♪", "✦", "♡"], "#FF7AA2", count=5)
+        return stem
+
+    def open_soundboard_folder(self):
+        d = self.audio.soundboard_dir
+        d.mkdir(parents=True, exist_ok=True)
+        try:
+            os.startfile(str(d))
+        except Exception:
+            pass
+
     # ==================== 投喂、造型与动作 ====================
 
-    def on_ai_chat_reply(self, reply: str):
+    def on_ai_chat_reply(self, reply: str, show_speech_bubble: bool = True):
         """AI 回复到达后：桌宠同步弹跳、情绪粒子、桌面气泡与每日温和好感奖励"""
         self._ensure_daily_reset()
         self.bounce_ticks = 6
@@ -1368,17 +1855,22 @@ class XiaozhiyuPet:
             self.spawn_particles(["🧋", "♥", "✦"], "#F2729B", count=6)
         elif any(k in reply for k in ("困", "睡觉", "晚安", "呼噜")):
             self.spawn_particles(["Z", "z", "♡"], "#8DA6D9", count=4)
-        elif any(k in reply for k in ("飞机场", "呆毛", "生气", "哼", "坏人")):
+        elif any(k in reply for k in ("呆毛", "生气", "哼", "坏人", "骗子")):
             self.spawn_particles(["!", "⚡", "✦"], "#E65C8A", count=5)
         elif any(k in reply for k in ("无畏契约", "三角洲", "枪", "排位", "爆头")):
             self.spawn_particles(["✦", "★", "⚡"], "#D94A7B", count=5)
         else:
             self.spawn_particles(["♥", "♡", "✦"], "#FF6B9D", count=5)
 
-        short = reply.replace("\n", " ").strip()
-        if len(short) > 56:
-            short = short[:55] + "…"
-        self.say(short, duration_ms=5400)
+        if show_speech_bubble:
+            short = reply.replace("\n", " ").strip()
+            if len(short) > 100:
+                short = short[:99] + "…"
+            self.say(
+                short,
+                duration_ms=11_000,
+                on_click=self.open_bubble_chat_input if self.ai_chat.client.is_configured() else None,
+            )
         self.audio.play_event("poke")
 
         if self.save_data.get("daily_ai_chat", 0) < DAILY_AI_CHAT_LIMIT:
@@ -1487,12 +1979,13 @@ class XiaozhiyuPet:
         if self.walk_enabled:
             self.state = "walk"
             self.state_until = time.time() + random.uniform(6, 10)
-            self.vx = random.choice([-2.4, 2.4])
-            self.facing_left = self.vx < 0
+            self.vx = random.choice([-2.6, 2.6]) * self.scale
+            self._trigger_turn(self.vx < 0)
             self.say("出发巡逻桌面啦！哒哒哒~", duration_ms=3000)
         else:
             if self.state == "walk":
                 self.state = "idle"
+                self._trigger_turn(False)
             self.say("好嘞，那我就在这里乖乖待着陪你~", duration_ms=3000)
 
     def set_scale(self, new_scale: float):
@@ -1555,9 +2048,10 @@ class XiaozhiyuPet:
         self.audio.play_event("reminder", fallback_sfx="pop.wav")
         self.say(f"音量已调整为 {vol}% ~", duration_ms=2400)
 
-    def open_voices_folder(self):
+    def open_data_folder(self):
         try:
-            os.startfile(str(self.audio.voices_dir))
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(self.data_dir))
         except Exception:
             pass
 
@@ -1687,6 +2181,97 @@ class XiaozhiyuPet:
             self.audio.play_event("reminder", fallback_sfx="reminder.wav")
         self._schedule_hydration()
 
+    def add_scheduled_reminder(self, time_str: str, label: str, now: Optional[datetime.datetime] = None) -> str:
+        """
+        添加一条指定时间提醒（支持 'HH:MM' 或 'YYYY-MM-DD HH:MM'），持久化保存至 pet_save.json。
+        返回格式化后的触发时间字符串；格式无效返回空字符串。
+        """
+        raw = (time_str or "").strip()
+        text = (label or "").strip()
+        if not raw or not text:
+            return ""
+        now_dt = now or datetime.datetime.now()
+        target_dt: Optional[datetime.datetime] = None
+
+        m_full = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})$", raw)
+        m_hm = re.match(r"^(\d{1,2}):(\d{2})$", raw)
+        try:
+            if m_full:
+                y, mo, d, hh, mm = map(int, m_full.groups())
+                target_dt = datetime.datetime(y, mo, d, hh, mm)
+            elif m_hm:
+                hh, mm = map(int, m_hm.groups())
+                target_dt = now_dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                if target_dt <= now_dt:
+                    target_dt += datetime.timedelta(days=1)
+        except ValueError:
+            return ""
+
+        if target_dt is None:
+            return ""
+
+        formatted = target_dt.strftime("%Y-%m-%d %H:%M")
+        reminders = self.save_data.setdefault("scheduled_reminders", [])
+        reminders.append(
+            {
+                "id": uuid.uuid4().hex[:8],
+                "time": formatted,
+                "label": text,
+                "done": False,
+            }
+        )
+        reminders.sort(key=lambda r: r.get("time", ""))
+        self._save_progress()
+        self.reminders.refresh()
+        return target_dt.strftime("%H:%M") if target_dt.date() == now_dt.date() else formatted
+
+    def remove_scheduled_reminder(self, reminder_id: str):
+        reminders = self.save_data.get("scheduled_reminders", [])
+        self.save_data["scheduled_reminders"] = [r for r in reminders if r.get("id") != reminder_id]
+        self._save_progress()
+        self.reminders.refresh()
+
+    def _check_due_scheduled_reminders(self, now: Optional[datetime.datetime] = None) -> List[dict]:
+        """检查并触发所有到点的定时提醒"""
+        now_dt = now or datetime.datetime.now()
+        now_str = now_dt.strftime("%Y-%m-%d %H:%M")
+        reminders = self.save_data.get("scheduled_reminders", [])
+        fired: List[dict] = []
+        changed = False
+        for item in reminders:
+            if item.get("done"):
+                continue
+            t_s = str(item.get("time", "")).strip()
+            if t_s and t_s <= now_str:
+                item["done"] = True
+                fired.append(item)
+                changed = True
+
+        if changed:
+            # 只保留未触发项与最近几条记录，防止存档无限增长
+            pending = [r for r in reminders if not r.get("done")]
+            self.save_data["scheduled_reminders"] = pending
+            self._save_progress()
+            self.reminders.refresh()
+
+        if fired and not self.user_hidden and not self.hidden_by_fullscreen:
+            self.bounce_ticks = 6
+            if self.state == "sleepy":
+                self.state = "idle"
+            lines = "；".join(f"「{r.get('label', '提醒')}」" for r in fired)
+            self.say(
+                f"⏰ 叮咚！到点提醒啦：{lines} ——小只芋准时来叫你咯！",
+                duration_ms=9500,
+                on_click=self.reminders.show,
+            )
+            self.spawn_particles(["⏰", "✦", "★", "♥"], "#FF6B9D", count=8)
+            self.audio.play_event("reminder", fallback_sfx="reminder.wav")
+        return fired
+
+    def _scheduled_reminder_tick(self):
+        self._check_due_scheduled_reminders()
+        self.root.after(15_000, self._scheduled_reminder_tick)
+
     # ==================== 精简分层右键菜单 (D1) ====================
 
     def _make_submenu(self, parent: tk.Menu) -> tk.Menu:
@@ -1745,6 +2330,19 @@ class XiaozhiyuPet:
         act_menu.add_command(label="🛸 重播外星飞碟空降", command=lambda: self.start_ufo_arrive(is_startup=False))
         menu.add_cascade(label="🎬 互动动作", menu=act_menu)
 
+        # 声音按钮子菜单（动态扫描 soundboard/，新建文件夹即自动多一个同名按钮）
+        sb_menu = self._make_submenu(menu)
+        sb_buttons = self.audio.list_soundboard_buttons()
+        if sb_buttons:
+            for folder_name, cnt in sb_buttons:
+                lbl = f"🔊 {folder_name} ({cnt})" if cnt > 0 else f"📁 {folder_name} (空)"
+                sb_menu.add_command(label=lbl, command=lambda fn=folder_name: self.play_soundboard_button(fn))
+            sb_menu.add_separator()
+        sb_menu.add_command(label="🎛 打开「声音按钮板」窗口", command=self.soundboard.show)
+        sb_menu.add_command(label="⏹ 停止当前播放", command=self.audio.stop)
+        sb_menu.add_command(label="📂 打开声音文件夹 (新建即加按钮)", command=self.open_soundboard_folder)
+        menu.add_cascade(label="🎵 声音按钮", menu=sb_menu)
+
         # 统一提醒与专注子菜单 (D3)
         rem_menu = self._make_submenu(menu)
         rem_menu.add_command(label="⏰ 打开「提醒与专注中心」", command=self.reminders.show)
@@ -1756,7 +2354,8 @@ class XiaozhiyuPet:
             rem_menu.add_radiobutton(label=lbl, variable=hyd_var, value=mins, command=lambda m=mins: self.set_hydration_interval(m))
         menu.add_cascade(label="⏰ 提醒与专注", menu=rem_menu)
 
-        menu.add_command(label="💬 和小只芋 AI 聊天", command=self.ai_chat.show)
+        menu.add_command(label="💬 弹出空白聊天气泡 (双击小只芋)", command=self.open_bubble_chat_input)
+        menu.add_command(label="🪟 打开 AI 完整聊天窗口", command=self.ai_chat.show)
 
         # ✨ AI 魔法子菜单（剪贴板助手 / 摸鱼抓包 / 今日运势签 / 督促待办）
         ai_menu = self._make_submenu(menu)
@@ -1783,6 +2382,19 @@ class XiaozhiyuPet:
         bili_menu.add_command(label="🔄 立即检查开播状态", command=self.manual_check_live)
         menu.add_cascade(label="🌐 前往B站", menu=bili_menu)
 
+        # 小只芋微博子菜单（主页跳转 + 立即查询 + 手机微博一键扫码登录）
+        weibo_menu = self._make_submenu(menu)
+        weibo_menu.add_command(label="🐦 打开小只芋微博主页", command=self.open_weibo_profile)
+        weibo_menu.add_command(label="🔍 立即查看最新微博", command=self.manual_check_weibo)
+        weibo_menu.add_separator()
+        login_lbl = (
+            f"✅ 已登录微博 ({self.weibo_monitor.config.logged_in_nick}) · 管理"
+            if self.weibo_monitor.config.is_logged_in() and self.weibo_monitor.config.logged_in_nick
+            else "📱 扫码登录微博 (开启自动推送)"
+        )
+        weibo_menu.add_command(label=login_lbl, command=self.weibo_settings.show)
+        menu.add_cascade(label="🐦 小只芋微博", menu=weibo_menu)
+
         menu.add_separator()
 
         # 统一偏好设置子菜单 (D1 + D2 + A2 + A3 + B2)
@@ -1803,15 +2415,16 @@ class XiaozhiyuPet:
 
         audio_menu = self._make_submenu(pref_menu)
         audio_on_var = tk.BooleanVar(value=bool(self.save_data.get("audio_enabled", True)))
-        audio_menu.add_checkbutton(label="启用声音与语音包", variable=audio_on_var, command=lambda: self.set_audio_enabled(audio_on_var.get()))
+        audio_menu.add_checkbutton(label="启用声音", variable=audio_on_var, command=lambda: self.set_audio_enabled(audio_on_var.get()))
         audio_menu.add_separator()
         vol_var = tk.IntVar(value=int(self.save_data.get("audio_volume", 70)))
         for v in (30, 70, 100):
             audio_menu.add_radiobutton(label=f"音量 {v}%", variable=vol_var, value=v, command=lambda val=v: self.set_audio_volume(val))
         audio_menu.add_separator()
-        audio_menu.add_command(label="📂 打开 voices/ 语音包文件夹", command=self.open_voices_folder)
-        pref_menu.add_cascade(label="🔊 声音与语音包", menu=audio_menu)
+        audio_menu.add_command(label="📂 打开 soundboard/ 声音按钮文件夹", command=self.open_soundboard_folder)
+        pref_menu.add_cascade(label="🔊 声音与音量", menu=audio_menu)
         pref_menu.add_command(label="🤖 配置自定义大模型 API", command=self.ai_chat.settings.show)
+        pref_menu.add_command(label="📂 打开好感度存档文件夹 (换电脑备份)", command=self.open_data_folder)
 
         pref_menu.add_separator()
         grav_var = tk.BooleanVar(value=self.save_data["gravity"])
@@ -1839,6 +2452,9 @@ class XiaozhiyuPet:
 
     def say(self, text: str, duration_ms: int = 4400, on_click: Optional[Callable[[], None]] = None):
         if self.user_hidden or self.hidden_by_fullscreen:
+            return
+        # 用户正在空白气泡里打字时，不被普通闲聊气泡打断
+        if self.bubble.input_mode and on_click is None:
             return
         self.bubble.show(
             text,
@@ -1868,6 +2484,27 @@ class XiaozhiyuPet:
                 font=("Segoe UI Emoji", p.size, "bold"),
             )
             self.particles.append(p)
+
+    def spawn_footstep_dust(self):
+        """散步落地瞬间在脚后跟冒出一小朵轻盈的粉白星尘"""
+        dir_sign = 1.0 if self.facing_left else -1.0
+        fx = self.win_w / 2 + dir_sign * 22 * self.scale
+        fy = self.pad_top + self.sprite_px * 0.90
+        p = Particle(
+            x=fx + random.uniform(-4, 4) * self.scale,
+            y=fy + random.uniform(-3, 2) * self.scale,
+            text=random.choice(["·", "✧", "∘"]),
+            color=random.choice(["#FFB7CE", "#BFD8FA", "#F59BB8"]),
+            vx=dir_sign * random.uniform(0.7, 1.5),
+            vy=random.uniform(-1.1, -0.4),
+            life=random.randint(10, 16),
+            size=random.randint(9, 12),
+        )
+        p.item_id = self.canvas.create_text(
+            p.x, p.y, text=p.text, fill=p.color,
+            font=("Segoe UI Emoji", p.size, "bold"),
+        )
+        self.particles.append(p)
 
     def _update_particles(self):
         alive: List[Particle] = []
@@ -1919,6 +2556,13 @@ class XiaozhiyuPet:
 
     def _choose_next_ai_state(self):
         now = time.time()
+        if self.bubble.input_mode:
+            # 用户在气泡里打字时乖乖留在原地等待
+            if self.state == "walk":
+                self._trigger_turn(False)
+            self.state = "idle"
+            self.state_until = now + 6.0
+            return
         choices = [("idle", 0.36), ("reading", 0.16), ("sleepy", 0.12)]
         if self.walk_enabled:
             choices.append(("walk", 0.36))
@@ -1932,27 +2576,40 @@ class XiaozhiyuPet:
                 picked = st
                 break
 
+        prev_state = self.state
+        prev_facing = self.facing_left
         self.state = picked
         chatter_on = self.save_data.get("chatter_mode", "occasional") != "off"
         if picked == "walk":
-            self.vx = random.choice([-2.2, 2.2]) * self.scale
-            self.facing_left = self.vx < 0
+            self.vx = random.choice([-2.6, 2.6]) * self.scale
+            new_facing = self.vx < 0
+            if prev_state != "walk" or new_facing != prev_facing:
+                self._trigger_turn(new_facing)
+            else:
+                self.facing_left = new_facing
             self.state_until = now + random.uniform(5.0, 10.0)
         elif picked == "reading":
+            if prev_state == "walk":
+                self._trigger_turn(False)
             self.state_until = now + random.uniform(8.0, 13.0)
             if chatter_on and not self.bubble.visible and random.random() < 0.4:
                 self.say(random.choice(READING_QUOTES), duration_ms=4200)
         elif picked == "sleepy":
+            if prev_state == "walk":
+                self._trigger_turn(False)
             self.state_until = now + random.uniform(10.0, 16.0)
             if chatter_on and not self.bubble.visible and random.random() < 0.4:
                 self.say(random.choice(SLEEP_QUOTES), duration_ms=4200)
         else:
+            if prev_state == "walk":
+                self._trigger_turn(False)
             self.state_until = now + random.uniform(6.0, 12.0)
 
     def _schedule_next_tick(self):
         self.root.after(55, self._tick)
 
     def _tick(self):
+        self._drain_ui_queue()
         self.anim_tick += 1
         now = time.time()
 
@@ -2030,7 +2687,14 @@ class XiaozhiyuPet:
                     self.spawn_particles(["✦", "✧", "★"], "#8CB8F2", count=2)
                 self._apply_geometry()
             else:
-                self._finalize_quit()
+                # 飞碟飞出屏幕后先隐藏窗口，等待退出语音（如 撤离撤离.MP3）播完再退出进程
+                self.bubble.hide()
+                self.root.withdraw()
+                rem_ms = int((self.ufo_depart_min_end - now) * 1000)
+                if rem_ms > 50:
+                    self.root.after(rem_ms, self._finalize_quit)
+                else:
+                    self._finalize_quit()
                 return
 
         elif self.state == "fall":
@@ -2047,17 +2711,20 @@ class XiaozhiyuPet:
             self._apply_geometry()
 
         elif self.state == "walk" and not self.dragging:
-            self.x += self.vx
-            if self.x <= wl + 4:
-                self.x = float(wl + 4)
-                self.vx = abs(self.vx)
-                self.facing_left = False
-            elif self.x >= wr - self.win_w - 4:
-                self.x = float(wr - self.win_w - 4)
-                self.vx = -abs(self.vx)
-                self.facing_left = True
-            self._apply_geometry()
-            if now >= self.state_until:
+            if self.turn_ticks <= 0:
+                self.x += self.vx
+                if self.x <= wl + 4:
+                    self.x = float(wl + 4)
+                    self.vx = abs(self.vx)
+                    self._trigger_turn(False)
+                elif self.x >= wr - self.win_w - 4:
+                    self.x = float(wr - self.win_w - 4)
+                    self.vx = -abs(self.vx)
+                    self._trigger_turn(True)
+                if self.anim_tick % 8 == 4:
+                    self.spawn_footstep_dust()
+                self._apply_geometry()
+            if now >= self.state_until and self.turn_ticks <= 0:
                 self._choose_next_ai_state()
 
         elif not self.dragging and self.state in ("idle", "milktea", "reading", "sleepy"):
@@ -2075,22 +2742,34 @@ class XiaozhiyuPet:
         if self.state in ("ufo_arrive", "ufo_depart"):
             idx = int(round(self.ufo_tilt / 4.0)) + 3
             idx = max(0, min(6, idx))
-            photo = self._get_animated_photo("ufo", self.facing_left, "swing", idx)
+            photo = self._get_animated_photo(sprite_name, self.facing_left, "swing", idx)
         elif self.dragging:
             idx = int(round(self.swing_angle / 4.0)) + 3
             idx = max(0, min(6, idx))
-            photo = self._get_animated_photo("grabbed", self.facing_left, "swing", idx)
+            photo = self._get_animated_photo(self._get_grabbed_sprite_key(), self.facing_left, "swing", idx)
             self.swing_angle *= 0.82
         elif self.bounce_ticks > 0:
             phase = 6 - self.bounce_ticks
             self.bounce_ticks -= 1
             photo = self._get_animated_photo(sprite_name, self.facing_left, "bounce", phase)
+        elif self.turn_ticks > 0:
+            phase = 5 - self.turn_ticks
+            self.turn_ticks -= 1
+            if phase == 0:
+                t_key = self._get_walk_sprite_key(0) if self.state == "walk" else self._get_front_idle_key()
+                photo = self._get_animated_photo(t_key, self.turn_from_facing_left, "turn", phase)
+            elif phase in (1, 2):
+                # 转身中段自然经过正面朝向，实现左右流畅转头转身
+                photo = self._get_animated_photo(self._get_front_idle_key(), False, "turn", phase)
+            else:
+                t_key = self._get_walk_sprite_key(0) if self.state == "walk" else sprite_name
+                photo = self._get_animated_photo(t_key, self.facing_left, "turn", phase)
         elif self.state == "walk":
             phase = (self.anim_tick // 2) % 8
             photo = self._get_animated_photo(sprite_name, self.facing_left, "walk", phase)
         elif self.state == "sleepy":
             phase = (self.anim_tick // 5) % 8
-            photo = self._get_animated_photo("sleepy", self.facing_left, "sleep", phase)
+            photo = self._get_animated_photo(sprite_name, self.facing_left, "sleep", phase)
         else:
             phase = (self.anim_tick // 3) % 8
             photo = self._get_animated_photo(sprite_name, self.facing_left, "breathe", phase)
@@ -2114,6 +2793,7 @@ class XiaozhiyuPet:
 
         self.is_quitting = True
         self.dragging = False
+        self.bubble.hide()
         wl, wt, wr, wb = get_work_area()
         self.ufo_from_x = self.x
         self.ufo_from_y = self.y
@@ -2131,7 +2811,10 @@ class XiaozhiyuPet:
 
         self.say(random.choice(UFO_DEPART_QUOTES), duration_ms=2100)
         self.spawn_particles(["✦", "✧", "★"], "#8CB8F2", count=6)
-        self.audio.play_event("startup", fallback_sfx="pop.wav")
+        exit_ms = self.audio.play_exit_sound()
+        if exit_ms <= 0:
+            self.audio.play_event("startup", fallback_sfx="pop.wav")
+        self.ufo_depart_min_end = time.time() + min(6.0, max(2.0, (exit_ms + 250) / 1000.0))
 
     def _finalize_quit(self):
         if not self.is_quitting:

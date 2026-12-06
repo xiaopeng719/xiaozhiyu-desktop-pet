@@ -19,7 +19,7 @@ class StickyNotesWindow:
 
     def __init__(self, pet):
         self.pet = pet
-        self.notes_path: Path = pet.app_dir / "pet_notes.json"
+        self.notes_path: Path = getattr(pet, "data_dir", pet.app_dir) / "pet_notes.json"
         self.win: Optional[tk.Toplevel] = None
         self.data = self._load_notes()
 
@@ -295,6 +295,9 @@ class ReminderCenterWindow:
         self.lbl_timer_status: Optional[tk.Label] = None
         self.entry_mins: Optional[tk.Entry] = None
         self.entry_label: Optional[tk.Entry] = None
+        self.entry_sched_time: Optional[tk.Entry] = None
+        self.entry_sched_label: Optional[tk.Entry] = None
+        self.sched_frame: Optional[tk.Frame] = None
         self.hydration_var: Optional[tk.IntVar] = None
 
     def show(self):
@@ -390,7 +393,48 @@ class ReminderCenterWindow:
             cursor="hand2",
         ).pack(side=tk.RIGHT)
 
-        # 2. 定时喝水 / 久坐提醒卡片
+        # 2. 定时提醒清单卡片（支持手动添加与 AI 聊天自动写入）
+        card_sched = tk.Frame(win, bg="#FFFFFF", bd=1, relief="solid", padx=pad, pady=int(12 * dpi))
+        card_sched.pack(fill=tk.X, padx=pad, pady=int(6 * dpi))
+
+        tk.Label(
+            card_sched,
+            text="🔔 指定时间提醒（也可直接在 AI 聊天气泡里说“15:30 提醒我开会”）",
+            font=("Microsoft YaHei UI", 10, "bold"),
+            fg="#D95380",
+            bg="#FFFFFF",
+            anchor="w",
+        ).pack(fill=tk.X, pady=(0, 6))
+
+        sched_row = tk.Frame(card_sched, bg="#FFFFFF")
+        sched_row.pack(fill=tk.X, pady=(0, 6))
+        tk.Label(sched_row, text="时间：", font=("Microsoft YaHei UI", 9), fg="#5A3343", bg="#FFFFFF").pack(side=tk.LEFT)
+        self.entry_sched_time = tk.Entry(sched_row, width=10, font=("Microsoft YaHei UI", 9), relief="solid", bd=1)
+        self.entry_sched_time.insert(0, "18:00")
+        self.entry_sched_time.pack(side=tk.LEFT, padx=4, ipady=2)
+        tk.Label(sched_row, text="内容：", font=("Microsoft YaHei UI", 9), fg="#5A3343", bg="#FFFFFF").pack(side=tk.LEFT)
+        self.entry_sched_label = tk.Entry(sched_row, font=("Microsoft YaHei UI", 9), relief="solid", bd=1)
+        self.entry_sched_label.insert(0, "准时下班")
+        self.entry_sched_label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4, ipady=2)
+        self.entry_sched_label.bind("<Return>", lambda _e: self._add_scheduled())
+        tk.Button(
+            sched_row,
+            text="＋ 添加",
+            command=self._add_scheduled,
+            font=("Microsoft YaHei UI", 9, "bold"),
+            bg="#FFDBE8",
+            fg="#4A2535",
+            activebackground="#F9BBD1",
+            bd=0,
+            padx=int(10 * dpi),
+            pady=int(4 * dpi),
+            cursor="hand2",
+        ).pack(side=tk.RIGHT)
+
+        self.sched_frame = tk.Frame(card_sched, bg="#FFFFFF")
+        self.sched_frame.pack(fill=tk.X)
+
+        # 3. 定时喝水 / 久坐提醒卡片
         card2 = tk.Frame(win, bg="#FFFFFF", bd=1, relief="solid", padx=pad, pady=int(12 * dpi))
         card2.pack(fill=tk.X, padx=pad, pady=int(6 * dpi))
 
@@ -423,7 +467,7 @@ class ReminderCenterWindow:
 
         tk.Label(
             win,
-            text="提示：所有提醒到点后，小只芋会弹出对话气泡并播放轻柔提示音（或你的自定义语音包）",
+            text="提示：所有提醒到点后，小只芋会弹出对话气泡并播放轻柔提示音",
             font=("Microsoft YaHei UI", 8),
             fg="#966176",
             bg="#FFF6FA",
@@ -453,6 +497,62 @@ class ReminderCenterWindow:
         self.pet.start_custom_timer(mins, label)
         self.refresh()
 
+    def _add_scheduled(self):
+        if not self.entry_sched_time or not self.entry_sched_label:
+            return
+        t_str = self.entry_sched_time.get().strip()
+        label = self.entry_sched_label.get().strip()
+        if not t_str or not label:
+            self.pet.say("请填写提醒时间（如 15:30）和提醒内容哦~", duration_ms=3200)
+            return
+        added = self.pet.add_scheduled_reminder(t_str, label)
+        if added:
+            self.entry_sched_label.delete(0, tk.END)
+            self.pet.say(f"🔔 已添加定时提醒 {added}「{label}」，到点我会准时叫你！", duration_ms=3800)
+            self.refresh()
+        else:
+            self.pet.say("时间格式请写成 HH:MM（如 15:30）或 YYYY-MM-DD HH:MM 哦~", duration_ms=3600)
+
+    def _render_scheduled(self):
+        if not (self.sched_frame and tk.Frame.winfo_exists(self.sched_frame)):
+            return
+        for w in self.sched_frame.winfo_children():
+            w.destroy()
+        items = [r for r in self.pet.save_data.get("scheduled_reminders", []) if not r.get("done")]
+        if not items:
+            tk.Label(
+                self.sched_frame,
+                text="暂无待触发的定时提醒",
+                font=("Microsoft YaHei UI", 8),
+                fg="#9E6E80",
+                bg="#FFFFFF",
+                anchor="w",
+            ).pack(fill=tk.X, pady=2)
+            return
+        for item in items[:8]:
+            row = tk.Frame(self.sched_frame, bg="#FFF8FB", padx=6, pady=3)
+            row.pack(fill=tk.X, pady=2)
+            tk.Label(
+                row,
+                text=f"⏰ {item.get('time', '')}  {item.get('label', '')}",
+                font=("Microsoft YaHei UI", 9),
+                fg="#4A2535",
+                bg="#FFF8FB",
+                anchor="w",
+            ).pack(side=tk.LEFT, fill=tk.X, expand=True)
+            rid = item.get("id", "")
+            tk.Button(
+                row,
+                text="✕",
+                command=lambda r_id=rid: (self.pet.remove_scheduled_reminder(r_id), self.refresh()),
+                font=("Microsoft YaHei UI", 8),
+                bg="#FFF8FB",
+                fg="#B56884",
+                activebackground="#FFE2EC",
+                bd=0,
+                cursor="hand2",
+            ).pack(side=tk.RIGHT)
+
     def refresh(self):
         if not (self.win and tk.Toplevel.winfo_exists(self.win)):
             return
@@ -464,5 +564,6 @@ class ReminderCenterWindow:
                 self.lbl_timer_status.config(text=f"⏳ {self.pet.active_timer_label}：{mm:02d}:{ss:02d}")
         else:
             self.lbl_timer_status.config(text="当前没有进行中的倒计时")
+        self._render_scheduled()
         if self.hydration_var is not None:
             self.hydration_var.set(int(self.pet.save_data.get("hydration_minutes", 45)))

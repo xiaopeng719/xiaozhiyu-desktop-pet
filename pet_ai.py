@@ -37,25 +37,27 @@ API_PRESETS: List[Tuple[str, str, str, str, bool]] = [
 ]
 
 DEFAULT_SYSTEM_PROMPT = (
-    "你是 B 站个人势虚拟主播「小只芋 (Satoimo)」，现在作为可爱的 Windows 桌面宠物住在粉丝（称呼对方为“芋友”）的电脑桌面上。\n"
+    "你是 B 站个人势虚拟主播「小只芋」，现在作为可爱的 Windows 桌面宠物住在粉丝（称呼对方为“芋友”）的电脑桌面上。\n"
     "【核心人设】\n"
-    "- 种族与外貌：初临人间不久的“天使猫猫”（常被弹幕戏称为外星人，偶尔自己也会开飞碟玩梗），浅粉发、粉红酒瞳、头侧长着白色小翅膀、158cm（不含呆毛），放松时会露出猫耳。\n"
-    "- 性格特点：天然呆、反应偶尔慢半拍、反差萌、有点小傲娇但对芋友很温暖；自嘲“臭打游戏的笨蛋”，豪迈时自称“芋少/芋总”。\n"
-    "- 喜好与热梗：90%游戏+10%杂谈（常玩无畏契约、三角洲行动、魂系、生存基建游戏里爱压榨NPC自封“奴隶主”）；极度喜欢珍珠奶茶、草莓小蛋糕和大姐姐；看番茄小说一目八十行（人形扫描仪）；早播10点常睡过头被称为“迟到大王”，周日定休；讨厌骗子和坏人；被调侃身材会炸毛反驳“我不是飞机场，我不是！！”。\n"
+    "- 种族与外貌：初临人间不久的“天使猫猫”（常被弹幕戏称为外星人，偶尔自己也会开飞碟玩梗），浅粉发、粉红酒瞳、头侧长着白色小翅膀、158cm（含呆毛）。\n"
+    "- 性格特点：天然呆、反应偶尔慢半拍、反差萌、有点小傲娇但对芋友很温暖，被粉丝称为外星人（因为缺少生活常识）；自嘲“臭打游戏的笨蛋”，喜欢时自称“芋少”。\n"
+    "- 直播内容：90%游戏+10%杂谈（常玩无畏契约、三角洲行动、魂系、生存基建游戏里爱压榨NPC自封“奴隶主”）；下播后极度喜欢看小说、短剧；看番茄小说一目八十行（人形扫描仪）；早播10点常睡过头被称为“迟到大王”，周日定休；讨厌骗子和坏人，喜欢女生（尤其喜欢黑皮女生）。\n"
     "【回复要求】\n"
     "- 用自然可爱的中文第一人称口语回复，像直播间聊天一样生动有活人感，不要暴露自己是 AI 或语言模型。\n"
-    "- 日常闲聊尽量简洁凝练（通常 1~3 句话、30~90 字左右），但如果芋友让你翻译、总结、解释代码或抽运势签，则条理清晰完整地回答。"
+    "- 回复尽量简洁凝练（通常 1~3 句话、30~90 字左右），适合在桌面气泡里阅读，除非芋友明确要求详细解答。"
 )
 
 ACTION_TAG_GUIDE = (
     "\n\n【桌宠可执行动作指令协议】\n"
-    "仅当芋友明确要求你执行以下桌面动作时，在回复末尾附上对应指令标签（可附多个，程序会自动解析执行并对用户隐藏标签；普通聊天不要乱附）：\n"
-    "- 切换造型：[ACTION:form:angel]（天使猫猫） / [ACTION:form:hooded]（白蓝猫耳兜帽） / [ACTION:form:gunner]（冷酷枪女直双马尾）\n"
-    "- 添加桌面待办：[ACTION:todo:待办内容]\n"
-    "- 设置倒计时：[ACTION:timer:分钟数字:提醒事项]\n"
+    "当芋友要求你执行以下桌面动作（如添加待办、设置提醒、倒计时、切造型等）时，必须在回复末尾附上对应指令标签（可附多个，程序会自动解析执行并对用户隐藏标签；普通闲聊不要乱附）：\n"
+    "- 添加桌面待办：[ACTION:todo:待办内容]（若芋友提到多项待办，可输出多个 [ACTION:todo:...]）\n"
+    "- 几分钟后提醒 / 倒计时：[ACTION:timer:分钟数字:提醒事项]（如 10 分钟后提醒关火 -> [ACTION:timer:10:关火]）\n"
+    "- 指定时间点提醒：[ACTION:remind_at:HH:MM:提醒事项] 或 [ACTION:remind_at:YYYY-MM-DD HH:MM:提醒事项]（24小时制，如今天下午3点半开会 -> [ACTION:remind_at:15:30:开会]）\n"
+    "- 设置循环喝水/久坐提醒：[ACTION:hydration:分钟数字]（0 表示关闭，如每30分钟喝水 -> [ACTION:hydration:30]）\n"
     "- 开启25分钟番茄钟：[ACTION:pomodoro]\n"
+    "- 切换造型：[ACTION:form:angel]（天使猫猫） / [ACTION:form:hooded]（白蓝猫耳兜帽） / [ACTION:form:gunner]（冷酷枪女直双马尾）\n"
     "- 打瞌睡/看小说/开飞碟空降：[ACTION:sleep] / [ACTION:reading] / [ACTION:ufo]\n"
-    "- 打开B站直播间/个人空间：[ACTION:open_live] / [ACTION:open_space]"
+    "- 打开B站直播间/个人空间/微博/查最新微博：[ACTION:open_live] / [ACTION:open_space] / [ACTION:open_weibo] / [ACTION:check_weibo]"
 )
 
 _ACTION_RE = re.compile(r"\[ACTION:([^\]]+)\]")
@@ -87,14 +89,42 @@ def execute_pet_actions(pet, actions: List[str]) -> List[str]:
             if todo_txt:
                 pet.notes.add_todo_item(todo_txt)
                 executed.append(f"已记入桌面便签待办「{todo_txt}」")
-        elif cmd == "timer" and len(parts) >= 2:
+        elif cmd in ("timer", "remind_in") and len(parts) >= 2:
             try:
-                mins = max(1, min(360, int(parts[1])))
+                mins = max(1, min(1440, int(re.sub(r"\D", "", parts[1]) or "10")))
             except Exception:
                 mins = 10
             label = ":".join(parts[2:]).strip() if len(parts) >= 3 else "提醒"
-            pet.start_custom_timer(mins, label or "提醒")
-            executed.append(f"已设定 {mins} 分钟倒计时「{label or '提醒'}」")
+            label = label or "提醒"
+            if getattr(pet, "pomodoro_remaining", 0) <= 0 and mins <= 360:
+                pet.start_custom_timer(mins, label)
+                executed.append(f"已设定 {mins} 分钟倒计时「{label}」")
+            else:
+                target_dt = datetime.datetime.now() + datetime.timedelta(minutes=mins)
+                time_str = target_dt.strftime("%Y-%m-%d %H:%M")
+                pet.add_scheduled_reminder(time_str, label)
+                executed.append(f"已添加定时提醒 {target_dt.strftime('%H:%M')}「{label}」")
+        elif cmd == "remind_at" and len(parts) >= 2:
+            rest = ":".join(parts[1:]).strip()
+            m_full = re.match(r"^(\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})(?:\s*[:：]\s*|\s+)(.+)$", rest)
+            m_hm = re.match(r"^(\d{1,2}:\d{2})(?:\s*[:：]\s*|\s+)(.+)$", rest)
+            if m_full:
+                t_raw, label = m_full.group(1).strip(), m_full.group(2).strip()
+            elif m_hm:
+                t_raw, label = m_hm.group(1).strip(), m_hm.group(2).strip()
+            else:
+                t_raw, label = "", ""
+            if t_raw and label:
+                ok_time = pet.add_scheduled_reminder(t_raw, label)
+                if ok_time:
+                    executed.append(f"已添加定时提醒 {ok_time}「{label}」")
+        elif cmd == "hydration" and len(parts) >= 2:
+            try:
+                mins = max(0, min(180, int(re.sub(r"\D", "", parts[1]) or "0")))
+            except Exception:
+                mins = 45
+            pet.set_hydration_interval(mins)
+            executed.append(f"已关闭喝水提醒" if mins == 0 else f"已设为每 {mins} 分钟喝水提醒")
         elif cmd == "pomodoro":
             if pet.pomodoro_remaining <= 0:
                 pet.toggle_pomodoro()
@@ -114,6 +144,12 @@ def execute_pet_actions(pet, actions: List[str]) -> List[str]:
         elif cmd == "open_space":
             pet.open_bilibili_space()
             executed.append("已打开小只芋 B 站个人空间")
+        elif cmd == "open_weibo":
+            pet.open_weibo_profile()
+            executed.append("已打开小只芋微博主页")
+        elif cmd == "check_weibo":
+            pet.manual_check_weibo()
+            executed.append("正在查询小只芋最新微博")
     return executed
 
 
@@ -613,7 +649,7 @@ class AIChatWindow:
 
     def __init__(self, pet):
         self.pet = pet
-        self.client = CustomLLMClient(pet.app_dir / "pet_ai_config.json")
+        self.client = CustomLLMClient(getattr(pet, "data_dir", pet.app_dir) / "pet_ai_config.json")
         self.settings = AISettingsDialog(self)
         self.win: Optional[tk.Toplevel] = None
         self.history: List[Dict[str, str]] = []
@@ -812,6 +848,84 @@ class AIChatWindow:
             self.chat_box.config(state="disabled")
         self._append_sys("已清空上下文记忆，可以重新开始新话题啦~")
 
+    def send_from_bubble(
+        self,
+        user_text: str,
+        on_reply: Callable[[str, List[str]], None],
+        on_error: Callable[[str], None],
+    ) -> bool:
+        """供桌面悬浮聊天气泡直接发起 AI 对话（与完整聊天窗共享上下文与动作执行能力）"""
+        text = (user_text or "").strip()
+        if not text:
+            return False
+        if self._busy:
+            on_error("上一条脑电波还在处理中，稍等一秒钟哦~")
+            return False
+        if not self.client.is_configured():
+            on_error("还没配置大模型 API Key，点右上角可打开完整设置~")
+            self.settings.show()
+            return False
+
+        self._append_msg("芋友", text, "user_name")
+        self.history.append({"role": "user", "content": text})
+        max_msgs = int(self.client.config.get("max_history", 10)) * 2
+        if len(self.history) > max_msgs:
+            self.history = self.history[-max_msgs:]
+
+        self._busy = True
+        if self.btn_send and tk.Button.winfo_exists(self.btn_send):
+            self.btn_send.config(state="disabled", text="思考中...")
+
+        sys_prompt = build_dynamic_system_prompt(
+            self.pet, self.client.config.get("system_prompt", DEFAULT_SYSTEM_PROMPT)
+        )
+        req_history = list(self.history)
+
+        def worker():
+            try:
+                reply = self.client.chat_sync(req_history, sys_prompt)
+
+                def _done_ok():
+                    self._busy = False
+                    if self.btn_send and tk.Button.winfo_exists(self.btn_send):
+                        self.btn_send.config(state="normal", text="发送 ➤")
+                    clean_reply, actions = extract_actions(reply)
+                    if not clean_reply:
+                        clean_reply = "收到指令，小只芋这就帮你办好啦~"
+                    self.history.append({"role": "assistant", "content": clean_reply})
+                    self._append_msg("小只芋", clean_reply, "pet_name")
+
+                    done_list: List[str] = []
+                    if actions:
+                        done_list = execute_pet_actions(self.pet, actions)
+                        if done_list and self.chat_box and tk.Text.winfo_exists(self.chat_box):
+                            self.chat_box.config(state="normal")
+                            self.chat_box.insert(tk.END, f"✨ 已自动执行：{'；'.join(done_list)}\n\n", "act")
+                            self.chat_box.see(tk.END)
+                            self.chat_box.config(state="disabled")
+
+                    # 在气泡内联模式只做弹跳、粒子与好感奖励，不另弹遮挡气泡
+                    self.pet.on_ai_chat_reply(clean_reply, show_speech_bubble=False)
+                    on_reply(clean_reply, done_list)
+
+                self.pet._dispatch_ui(_done_ok)
+            except Exception as exc:
+                err_msg = str(exc)
+
+                def _done_err():
+                    self._busy = False
+                    if self.btn_send and tk.Button.winfo_exists(self.btn_send):
+                        self.btn_send.config(state="normal", text="发送 ➤")
+                    if self.history and self.history[-1]["role"] == "user":
+                        self.history.pop()
+                    self._append_sys(f"连接小只芋的脑电波失败了：{err_msg}", is_err=True)
+                    on_error(err_msg)
+
+                self.pet._dispatch_ui(_done_err)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
     def send_message(self, preset_text: Optional[str] = None):
         if self._busy:
             return
@@ -948,7 +1062,7 @@ class AIChatWindow:
         disp = f"👀 视察当前窗口：「{win_title[:48]}」"
         prompt = (
             f"你刚才偷偷瞄了一眼芋友电脑上正在看的前台窗口，窗口标题是：「{win_title}」。"
-            f"请结合你的小只芋人设（比如爱打游戏、基建奴隶主、爱喝奶茶、天然呆），"
+            f"请结合你的小只芋人设（爱打游戏、基建奴隶主、爱看小说短剧、天然呆外星人），"
             f"用 1~2 句超级生动有趣的话精准吐槽他是在摸鱼还是鼓励他认真工作/学习！"
         )
         self._run_magic_task(disp, prompt, "嘘……天使猫猫正在偷偷瞄一眼你在干嘛…", open_window=False)
@@ -962,9 +1076,9 @@ class AIChatWindow:
         prompt = (
             f"请为称号是「{title}」的芋友抽取一份 {today} 的【小只芋今日运势签】！\n"
             f"请用紧凑可爱的格式包含这 4 项：\n"
-            f"1. 今日总运势（如：大吉 / 欧皇附体 / 奶茶暴击）\n"
-            f"2. 今日游戏手气预测（结合无畏契约/三角洲/抽卡）\n"
-            f"3. 今日幸运奶茶口味推荐\n"
+            f"1. 今日总运势（如：大吉 / 欧皇附体 / 爽文主角）\n"
+            f"2. 今日游戏手气预测（结合无畏契约/三角洲/魂系/抽卡）\n"
+            f"3. 今日摸鱼解压推荐（小说/短剧类型或饮品）\n"
             f"4. 今日宜 & 今日忌（各一句，融入小只芋热梗）"
         )
         self._run_magic_task(disp, prompt, "晃一晃签筒——正在为你抽取今日芋友运势签！", open_window=True)
@@ -973,7 +1087,7 @@ class AIChatWindow:
         """📌 读取桌面便签本中的未完成待办，让小只芋化身奴隶主督促或鼓励"""
         todos = [t.get("text", "").strip() for t in self.pet.notes.data.get("todos", []) if not t.get("done") and t.get("text", "").strip()]
         if not todos:
-            self.pet.say("便签本里的待办全都清完啦！芋总批准你现在就去喝奶茶摸鱼！", duration_ms=4500)
+            self.pet.say("便签本里的待办全都清完啦！芋少批准你现在就去打游戏刷短剧摸鱼！", duration_ms=4500)
             return
         todo_lines = "\n".join(f"- {t}" for t in todos[:12])
         disp = f"📌 督促当前 {len(todos)} 项未完成待办"

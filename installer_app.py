@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-小只芋 Windows 桌面宠物 v1.0.0 图形化安装向导
-打包为单文件 XiaozhiyuPet-v1.0.0-Setup-Win64.exe：
-- 默认安装到 %LOCALAPPDATA%\\XiaozhiyuPet（无需管理员权限，存档与语音包可自由读写）
+小只芋 Windows 桌面宠物 v1.1.0 图形化安装向导
+打包为单文件 XiaozhiyuPet-v1.1.0-Setup-Win64.exe：
+- 默认安装到 %LOCALAPPDATA%\\XiaozhiyuPet（无需管理员权限，声音按钮目录可自由扩展）
 - 支持自定义安装路径、创建桌面快捷方式、开始菜单快捷方式、开机自启与一键启动
 - 自动写入 Windows 控制面板/应用与功能卸载入口与卸载脚本
 """
@@ -22,7 +22,7 @@ from tkinter import filedialog, messagebox
 from PIL import Image, ImageTk
 
 APP_NAME = "小只芋桌面宠物"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 EXE_NAME = "小只芋桌宠.exe"
 REG_UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\XiaozhiyuPet"
 REG_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -83,8 +83,8 @@ def write_uninstaller(install_dir: Path, desktop_lnk: Path, startmenu_dir: Path)
         f'reg delete "HKCU\\{REG_UNINSTALL_KEY}" /f >nul 2>nul',
         "echo 正在清理安装目录...",
         f'start "" cmd /c "timeout /t 2 /nobreak >nul & rmdir /s /q "{install_dir}""',
-        "echo 小只芋桌面宠物已卸载完成，期待下次再见芋友！",
-        "timeout /t 2 /nobreak >nul",
+        "echo 小只芋桌面宠物已卸载完成（你的好感度与便签存档仍安全保存在 %%APPDATA%%\\XiaozhiyuPet，重装后自动恢复）！",
+        "timeout /t 3 /nobreak >nul",
         "exit /b 0",
         "",
     ]
@@ -173,7 +173,7 @@ class InstallerWizard:
 
         tk.Label(
             body,
-            text="📁 安装位置（无需管理员权限，方便直接放语音包与存档）：",
+            text="📁 安装位置（无需管理员权限，存档独立保存在 AppData 重装不清零）：",
             font=("Microsoft YaHei UI", 9, "bold"),
             fg="#4A2535",
             bg="#FFFFFF",
@@ -322,7 +322,7 @@ class InstallerWizard:
                     # 保护用户已有存档与 API 密钥不被覆盖
                     fname = Path(info.filename).name.lower()
                     dst = install_dir / info.filename
-                    if fname in ("pet_save.json", "pet_notes.json", "pet_ai_config.json") and dst.exists():
+                    if fname in ("pet_save.json", "pet_notes.json", "pet_ai_config.json", "pet_weibo_config.json") and dst.exists():
                         continue
                     zf.extract(info, install_dir)
                     if idx % 6 == 0 or idx == total:

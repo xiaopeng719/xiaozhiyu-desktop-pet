@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
-VERSION = "v1.0.0"
+VERSION = "v1.1.0"
 APP_EXE_NAME = "小只芋桌宠"
 PORTABLE_ZIP_NAME = f"XiaozhiyuPet-{VERSION}-Portable-Win64.zip"
 SETUP_EXE_NAME = f"XiaozhiyuPet-{VERSION}-Setup-Win64"
@@ -37,7 +37,7 @@ def zip_dir(src_dir: Path, out_zip: Path, root_prefix: str = ""):
             rel = p.relative_to(src_dir)
             arc = (Path(root_prefix) / rel) if root_prefix else rel
             if p.is_dir():
-                # 保留空的 voices 子文件夹结构
+                # 保留空子文件夹结构
                 zf.writestr(str(arc).replace("\\", "/") + "/", "")
             else:
                 zf.write(p, str(arc).replace("\\", "/"))
@@ -63,6 +63,7 @@ def main():
             "--name", APP_EXE_NAME,
             "--icon", str(icon_ico),
             "--add-data", "assets;assets",
+            "--add-data", "soundboard;soundboard",
             "--hidden-import", "pystray._win32",
             "--hidden-import", "PIL._tkinter_finder",
             "--exclude-module", "cv2",
@@ -77,27 +78,24 @@ def main():
     if not (portable_dir / f"{APP_EXE_NAME}.exe").exists():
         raise FileNotFoundError("主程序 exe 未生成")
 
-    # 2. 在便携版目录补充 assets、voices 空分类目录与使用说明
-    #    (让用户直接就能看到 voices/ 和 assets/，方便放语音切片)
+    # 2. 在便携版目录补充 assets、soundboard 声音按钮目录与使用说明
     dst_assets = portable_dir / "assets"
     if not dst_assets.exists():
         shutil.copytree(APP_DIR / "assets", dst_assets)
 
-    voices_dst = portable_dir / "voices"
-    voices_dst.mkdir(exist_ok=True)
-    for cat in ("startup", "live", "headpat", "poke", "milktea", "gunner", "hooded", "reminder"):
-        (voices_dst / cat).mkdir(exist_ok=True)
-    readme_voice = APP_DIR / "voices" / "使用说明.txt"
-    if readme_voice.exists():
-        shutil.copy2(readme_voice, voices_dst / "使用说明.txt")
+    dst_soundboard = portable_dir / "soundboard"
+    if (APP_DIR / "soundboard").exists():
+        if dst_soundboard.exists():
+            shutil.rmtree(dst_soundboard, ignore_errors=True)
+        shutil.copytree(APP_DIR / "soundboard", dst_soundboard)
 
     (portable_dir / "使用说明.txt").write_text(
         "【小只芋 Windows 桌面宠物 · 解压即用便携版】\n\n"
         "1. 直接双击「小只芋桌宠.exe」即可启动（无需安装 Python，首次启动小只芋会开着飞碟空降桌面！）。\n"
         "2. 右键小只芋可切换三套官方造型、投喂奶茶、开启 B 站开播提醒、打开 AI 聊天与 5 大 AI 魔法。\n"
         "3. 如需接入自定义大模型（DeepSeek / 通义千问 / Gemini / 本地 Ollama 等），右键「💬 和小只芋 AI 聊天」->「⚙️ API 设置」填入自己的 Key 即可。\n"
-        "4. 如需放小只芋原声语音包，把 .mp3 / .wav 切片放入本目录 voices/ 对应文件夹即可生效。\n"
-        "5. 存档、便签与 AI 配置都会保存在本程序同级目录下，移动整个文件夹即可带走全部数据。\n",
+        "4. 如需扩展声音按钮，打开本目录 soundboard/ 文件夹，直接新建文件夹并放进 .mp3/.wav 音频即可自动多出一个同名按钮（如 曼波/盒盒盒/唱歌/哭）！\n"
+        "5. 好感度存档、便签、提醒、AI 配置与微博登录状态默认安全保存在 %APPDATA%\\XiaozhiyuPet 目录下，后续覆盖更新、卸载重装或换新文件夹解压新版都不会清零好感度！\n",
         encoding="utf-8",
     )
 
