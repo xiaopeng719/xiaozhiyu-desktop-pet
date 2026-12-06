@@ -14,6 +14,7 @@ import math
 import subprocess
 import wave
 from pathlib import Path
+from typing import Tuple
 import numpy as np
 
 APP_DIR = Path(r"d:\antigravity\新建文件夹\xiaozhiyu_pet")
