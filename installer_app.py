@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-小只芋 Windows 桌面宠物 v1.1.0 图形化安装向导
-打包为单文件 XiaozhiyuPet-v1.1.0-Setup-Win64.exe：
+小只芋 Windows 桌面宠物 v2.0.0 图形化安装向导
+打包为单文件 XiaozhiyuPet-v2.0.0-Setup-Win64.exe：
 - 默认安装到 %LOCALAPPDATA%\\XiaozhiyuPet（无需管理员权限，声音按钮目录可自由扩展）
 - 支持自定义安装路径、创建桌面快捷方式、开始菜单快捷方式、开机自启与一键启动
 - 自动写入 Windows 控制面板/应用与功能卸载入口与卸载脚本
@@ -22,7 +22,7 @@ from tkinter import filedialog, messagebox
 from PIL import Image, ImageTk
 
 APP_NAME = "小只芋桌面宠物"
-APP_VERSION = "1.1.0"
+APP_VERSION = "2.0.0"
 EXE_NAME = "小只芋桌宠.exe"
 REG_UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\XiaozhiyuPet"
 REG_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"

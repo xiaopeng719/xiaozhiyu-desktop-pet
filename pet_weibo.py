@@ -29,6 +29,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from PIL import Image, ImageTk
 
 from pet_system import get_work_area
+from pet_ui import THEME, CardFrame, PillButton, StyledEntry, apply_window_theme, get_dpi, make_header_card
 
 WEIBO_UID = "7947218934"
 WEIBO_PROFILE_URL = f"https://m.weibo.cn/profile/{WEIBO_UID}"
@@ -867,169 +868,166 @@ class WeiboSettingsDialog:
         win = tk.Toplevel(self.pet.root)
         self.win = win
         win.title("🐦 小只芋微博登录与动态监测")
-        win.configure(bg="#FFF6FA")
+        apply_window_theme(win, icon_path=self.pet.app_dir / "assets" / "app_icon.ico", topmost=True)
         win.resizable(True, True)
-        win.attributes("-topmost", True)
         win.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        dpi_scale = max(1.0, win.winfo_fpixels("1i") / 96.0)
+        dpi_scale = get_dpi(win)
         self._dpi_scale = dpi_scale
-        pad = int(14 * dpi_scale)
+        pad = int(15 * dpi_scale)
         self._adv_open = False
 
-        # 顶部说明卡片
-        top = tk.Frame(win, bg="#FFE6F0", padx=pad, pady=int(10 * dpi_scale))
-        top.pack(fill=tk.X, padx=pad, pady=(pad, int(8 * dpi_scale)))
-        tk.Label(
-            top,
-            text="🐦 登录微博 · 开启小只芋动态自动推送",
-            font=("Microsoft YaHei UI", 11, "bold"),
-            fg="#4A2535",
-            bg="#FFE6F0",
-            anchor="w",
-        ).pack(fill=tk.X)
-        tk.Label(
-            top,
-            text=(
-                "· 手机打开「微博 App」扫一扫下方二维码即可直接登录，无需手动复制任何配置\n"
+        # 顶部柔樱标题卡
+        top = make_header_card(
+            win,
+            title="🐦 登录微博 · 开启小只芋动态自动推送",
+            subtitle=(
+                "· 手机打开「微博 App」扫一扫即可直接登录，无需手动复制配置\n"
                 "· 登录后每小时自动检测小只芋新微博并推送说话；周一至周六 10:10 未开播自动查微博"
             ),
-            font=("Microsoft YaHei UI", 8),
-            fg="#7A495D",
-            bg="#FFE6F0",
-            anchor="w",
-            justify=tk.LEFT,
-        ).pack(fill=tk.X, pady=(4, 0))
+            dpi=dpi_scale,
+        )
+        top.pack(fill=tk.X, padx=pad, pady=(pad, int(10 * dpi_scale)))
 
-        # 主体卡片：登录状态 + 扫码区
-        card = tk.Frame(win, bg="#FFFFFF", bd=1, relief="solid", padx=pad, pady=int(12 * dpi_scale))
-        card.pack(fill=tk.BOTH, expand=True, padx=pad, pady=(0, int(8 * dpi_scale)))
+        # 主体柔影卡片：登录状态 + 扫码区
+        card_wrap = CardFrame(win, padx=int(15 * dpi_scale), pady=int(13 * dpi_scale))
+        card_wrap.pack(fill=tk.BOTH, expand=True, padx=pad, pady=(0, pad))
+        card = card_wrap.body
 
         cfg = self.pet.weibo_monitor.config
         self.var_enabled = tk.BooleanVar(value=cfg.enabled)
         tk.Checkbutton(
             card,
-            text="启用每小时自动监测新微博 + 周一至周六 10:10 未直播自动查微博（周日休息不执行）",
+            text="启用每小时自动监测新微博 + 周一至周六 10:10 未直播自动查微博（周日休息）",
             variable=self.var_enabled,
             command=self._on_toggle_enabled,
-            font=("Microsoft YaHei UI", 9, "bold"),
-            fg="#4A2535",
-            bg="#FFFFFF",
-            activebackground="#FFFFFF",
-            selectcolor="#FFE6F0",
-        ).pack(anchor="w", pady=(0, int(8 * dpi_scale)))
+            font=(THEME["font"], 9, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["card"],
+            activebackground=THEME["card"],
+            selectcolor="#FFE4EF",
+            cursor="hand2",
+        ).pack(anchor="w", pady=(0, int(10 * dpi_scale)))
 
         # 当前账号状态栏
-        acct_row = tk.Frame(card, bg="#FFF8FB", padx=int(10 * dpi_scale), pady=int(7 * dpi_scale))
-        acct_row.pack(fill=tk.X, pady=(0, int(10 * dpi_scale)))
+        acct_row = tk.Frame(
+            card,
+            bg=THEME["inset"],
+            highlightthickness=1,
+            highlightbackground=THEME["inset_border"],
+            padx=int(12 * dpi_scale),
+            pady=int(8 * dpi_scale),
+        )
+        acct_row.pack(fill=tk.X, pady=(0, int(12 * dpi_scale)))
 
         self.lbl_account = tk.Label(
             acct_row,
             text="",
-            font=("Microsoft YaHei UI", 9, "bold"),
-            fg="#4A2535",
-            bg="#FFF8FB",
+            font=(THEME["font"], 9, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["inset"],
             anchor="w",
         )
         self.lbl_account.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
-        self.btn_logout = tk.Button(
+        self.btn_logout = PillButton(
             acct_row,
             text="退出登录",
             command=self._on_logout,
-            font=("Microsoft YaHei UI", 8),
-            bg="#F3DCE5",
-            fg="#6E3B4E",
-            activebackground="#E9C6D5",
-            bd=0,
-            padx=int(8 * dpi_scale),
+            variant="ghost",
+            font_size=8,
+            bold=False,
+            padx=int(10 * dpi_scale),
             pady=int(3 * dpi_scale),
-            cursor="hand2",
+            radius=8,
+            parent_bg=THEME["inset"],
         )
         self.btn_logout.pack(side=tk.RIGHT)
 
-        # 二维码扫码登录中心区域
-        qr_box = tk.Frame(card, bg="#FFFFFF")
-        qr_box.pack(fill=tk.X, pady=(0, int(6 * dpi_scale)))
+        # 二维码扫码登录中心区域（磨砂柔粉细边框替代黑框）
+        qr_box = tk.Frame(card, bg=THEME["card"])
+        qr_box.pack(fill=tk.X, pady=(0, int(8 * dpi_scale)))
 
         qr_px = int(176 * dpi_scale)
-        self.lbl_qr_img = tk.Label(
+        qr_frame = tk.Frame(
             qr_box,
+            bg="#FFFFFF",
+            highlightthickness=1,
+            highlightbackground=THEME["accent_soft_border"],
+            padx=int(8 * dpi_scale),
+            pady=int(8 * dpi_scale),
+        )
+        qr_frame.pack(pady=(2, int(8 * dpi_scale)))
+
+        self.lbl_qr_img = tk.Label(
+            qr_frame,
             text="正在获取微博登录二维码…",
-            font=("Microsoft YaHei UI", 9),
-            fg="#966176",
-            bg="#FFF6FA",
+            font=(THEME["font"], 9),
+            fg=THEME["ink_muted"],
+            bg=THEME["inset"],
             width=24,
             height=10,
-            bd=1,
-            relief="solid",
+            bd=0,
         )
-        self.lbl_qr_img.pack(pady=(2, int(6 * dpi_scale)))
+        self.lbl_qr_img.pack()
         self._qr_px = qr_px
 
         self.lbl_qr_status = tk.Label(
             qr_box,
             text="请使用手机「微博 App」扫一扫登录",
-            font=("Microsoft YaHei UI", 9, "bold"),
-            fg="#B84B72",
-            bg="#FFFFFF",
+            font=(THEME["font"], 9, "bold"),
+            fg=THEME["ink_accent"],
+            bg=THEME["card"],
             wraplength=int(440 * dpi_scale),
             justify=tk.CENTER,
         )
-        self.lbl_qr_status.pack(fill=tk.X, pady=(0, int(6 * dpi_scale)))
+        self.lbl_qr_status.pack(fill=tk.X, pady=(0, int(10 * dpi_scale)))
 
-        qr_btn_row = tk.Frame(qr_box, bg="#FFFFFF")
+        qr_btn_row = tk.Frame(qr_box, bg=THEME["card"])
         qr_btn_row.pack()
-        tk.Button(
+        PillButton(
             qr_btn_row,
             text="🔄 刷新登录二维码",
             command=self._start_qr_login,
-            font=("Microsoft YaHei UI", 9, "bold"),
-            bg="#F26D94",
-            fg="#FFFFFF",
-            activebackground="#D95380",
-            activeforeground="#FFFFFF",
-            bd=0,
-            padx=int(12 * dpi_scale),
+            variant="primary",
+            font_size=9,
+            bold=True,
+            padx=int(13 * dpi_scale),
             pady=int(6 * dpi_scale),
-            cursor="hand2",
+            parent_bg=THEME["card"],
         ).pack(side=tk.LEFT, padx=(0, int(8 * dpi_scale)))
 
-        tk.Button(
+        PillButton(
             qr_btn_row,
             text="🔍 立即测试读取微博",
             command=self._on_test_current,
-            font=("Microsoft YaHei UI", 9),
-            bg="#FFDBE8",
-            fg="#4A2535",
-            activebackground="#F9BBD1",
-            bd=0,
-            padx=int(10 * dpi_scale),
+            variant="soft",
+            font_size=9,
+            bold=False,
+            padx=int(11 * dpi_scale),
             pady=int(6 * dpi_scale),
-            cursor="hand2",
+            parent_bg=THEME["card"],
         ).pack(side=tk.LEFT, padx=(0, int(8 * dpi_scale)))
 
-        tk.Button(
+        PillButton(
             qr_btn_row,
             text="🐦 打开微博主页",
             command=lambda: webbrowser.open(WEIBO_PROFILE_URL),
-            font=("Microsoft YaHei UI", 9),
-            bg="#FFE8D6",
-            fg="#8C3B10",
-            activebackground="#FFD5B8",
-            bd=0,
-            padx=int(10 * dpi_scale),
+            variant="warm",
+            font_size=9,
+            bold=False,
+            padx=int(11 * dpi_scale),
             pady=int(6 * dpi_scale),
-            cursor="hand2",
+            parent_bg=THEME["card"],
         ).pack(side=tk.LEFT)
 
-        # 折叠式高级选项（普通用户完全不用看）
+        # 折叠式高级选项
         adv_toggle = tk.Label(
             card,
             text="▸ 高级选项（手动配置 Cookie / 自定义 RSS 源）",
-            font=("Microsoft YaHei UI", 8),
-            fg="#9A6B7E",
-            bg="#FFFFFF",
+            font=(THEME["font"], 8),
+            fg=THEME["ink_muted"],
+            bg=THEME["card"],
             anchor="w",
             cursor="hand2",
         )
@@ -1037,60 +1035,69 @@ class WeiboSettingsDialog:
         self._adv_toggle = adv_toggle
         adv_toggle.bind("<Button-1>", lambda _e: self._toggle_advanced())
 
-        self.adv_frame = tk.Frame(card, bg="#FFF9FB", padx=int(10 * dpi_scale), pady=int(8 * dpi_scale))
+        self.adv_frame = tk.Frame(
+            card,
+            bg=THEME["inset"],
+            highlightthickness=1,
+            highlightbackground=THEME["inset_border"],
+            padx=int(11 * dpi_scale),
+            pady=int(9 * dpi_scale),
+        )
         tk.Label(
             self.adv_frame,
             text="自定义 RSS 订阅地址（可选）：",
-            font=("Microsoft YaHei UI", 8, "bold"),
-            fg="#5A3343",
-            bg="#FFF9FB",
+            font=(THEME["font"], 8, "bold"),
+            fg=THEME["ink_body"],
+            bg=THEME["inset"],
             anchor="w",
         ).pack(fill=tk.X)
         self.var_rss = tk.StringVar(value=cfg.rss_url)
-        tk.Entry(
+        StyledEntry(
             self.adv_frame,
             textvariable=self.var_rss,
             font=("Consolas", 8),
-            bg="#FFFFFF",
-            fg="#4A2535",
-            bd=1,
-            relief="solid",
-        ).pack(fill=tk.X, pady=(2, int(6 * dpi_scale)))
+            padx=7,
+            pady=4,
+        ).pack(fill=tk.X, pady=(3, int(8 * dpi_scale)))
 
         tk.Label(
             self.adv_frame,
             text="手动 Cookie（可选，仅在扫码不可用时使用）：",
-            font=("Microsoft YaHei UI", 8, "bold"),
-            fg="#5A3343",
-            bg="#FFF9FB",
+            font=(THEME["font"], 8, "bold"),
+            fg=THEME["ink_body"],
+            bg=THEME["inset"],
             anchor="w",
         ).pack(fill=tk.X)
+        cookie_wrap = tk.Frame(self.adv_frame, bg=THEME["input_border"], padx=1, pady=1)
+        cookie_wrap.pack(fill=tk.X, pady=(3, int(8 * dpi_scale)))
         self.txt_cookie = tk.Text(
-            self.adv_frame,
+            cookie_wrap,
             height=2,
             wrap=tk.WORD,
             font=("Consolas", 8),
             bg="#FFFFFF",
-            fg="#4A2535",
-            bd=1,
-            relief="solid",
+            fg=THEME["ink"],
+            insertbackground=THEME["accent"],
+            bd=0,
+            relief="flat",
+            padx=6,
+            pady=4,
         )
-        self.txt_cookie.pack(fill=tk.X, pady=(2, int(6 * dpi_scale)))
+        self.txt_cookie.pack(fill=tk.X)
         if cfg.cookie:
             self.txt_cookie.insert("1.0", cfg.cookie)
 
-        tk.Button(
+        PillButton(
             self.adv_frame,
             text="💾 保存高级配置",
             command=self._on_save_advanced,
-            font=("Microsoft YaHei UI", 8, "bold"),
-            bg="#FFDBE8",
-            fg="#4A2535",
-            activebackground="#F9BBD1",
-            bd=0,
-            padx=int(10 * dpi_scale),
+            variant="soft",
+            font_size=8,
+            bold=True,
+            padx=int(11 * dpi_scale),
             pady=int(4 * dpi_scale),
-            cursor="hand2",
+            radius=8,
+            parent_bg=THEME["inset"],
         ).pack(anchor="e")
 
         self._refresh_account_banner()
@@ -1145,11 +1152,11 @@ class WeiboSettingsDialog:
             lt = cfg.data.get("login_time", "")
             lt_part = f" · 登录于 {lt}" if lt else ""
             self.lbl_account.config(text=f"✅ 当前状态：已登录（{nick}{lt_part}）", fg="#2E7D32")
-            if self.btn_logout and tk.Button.winfo_exists(self.btn_logout):
+            if self.btn_logout and self.btn_logout.winfo_exists():
                 self.btn_logout.pack(side=tk.RIGHT)
         else:
             self.lbl_account.config(text="🔓 当前状态：未登录（请用手机微博扫码登录）", fg="#B84B72")
-            if self.btn_logout and tk.Button.winfo_exists(self.btn_logout):
+            if self.btn_logout and self.btn_logout.winfo_exists():
                 self.btn_logout.pack_forget()
 
     def _cancel_qr_poll(self):

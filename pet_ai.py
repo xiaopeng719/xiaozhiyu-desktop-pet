@@ -23,6 +23,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from pet_dialogue import get_title_info
 from pet_system import get_work_area
+from pet_ui import THEME, CardFrame, PillButton, StyledEntry, apply_window_theme, get_dpi, make_header_card
 
 # 常用大模型服务商一键预设：(显示名, 协议类型, 默认Base URL, 默认模型, 是否免Key)
 API_PRESETS: List[Tuple[str, str, str, str, bool]] = [
@@ -55,8 +56,8 @@ ACTION_TAG_GUIDE = (
     "- 指定时间点提醒：[ACTION:remind_at:HH:MM:提醒事项] 或 [ACTION:remind_at:YYYY-MM-DD HH:MM:提醒事项]（24小时制，如今天下午3点半开会 -> [ACTION:remind_at:15:30:开会]）\n"
     "- 设置循环喝水/久坐提醒：[ACTION:hydration:分钟数字]（0 表示关闭，如每30分钟喝水 -> [ACTION:hydration:30]）\n"
     "- 开启25分钟番茄钟：[ACTION:pomodoro]\n"
-    "- 切换造型：[ACTION:form:angel]（天使猫猫） / [ACTION:form:hooded]（白蓝猫耳兜帽） / [ACTION:form:gunner]（冷酷枪女直双马尾）\n"
-    "- 打瞌睡/看小说/开飞碟空降：[ACTION:sleep] / [ACTION:reading] / [ACTION:ufo]\n"
+    "- 切换造型：[ACTION:form:angel]（天使猫猫） / [ACTION:form:subculture]（亚文化猫耳帽球棒） / [ACTION:form:gunner]（冷酷枪女直双马尾）\n"
+    "- 触发互动动作：[ACTION:gaming]（拿手柄打游戏） / [ACTION:exclusive]（当前造型专属招牌动作） / [ACTION:sleep]（打瞌睡） / [ACTION:reading]（看小说） / [ACTION:ufo]（开飞碟空降）\n"
     "- 打开B站直播间/个人空间/微博/查最新微博：[ACTION:open_live] / [ACTION:open_space] / [ACTION:open_weibo] / [ACTION:check_weibo]"
 )
 
@@ -80,9 +81,11 @@ def execute_pet_actions(pet, actions: List[str]) -> List[str]:
         cmd = parts[0].lower()
         if cmd == "form" and len(parts) >= 2:
             fk = parts[1].lower()
-            if fk in ("angel", "hooded", "gunner"):
+            if fk == "hooded":
+                fk = "subculture"
+            if fk in ("angel", "subculture", "gunner"):
                 pet.set_form(fk)
-                names = {"angel": "天使猫猫", "hooded": "白蓝猫耳兜帽", "gunner": "冷酷枪女(直双马尾)"}
+                names = {"angel": "天使猫猫", "subculture": "亚文化猫耳帽(棒球棍)", "gunner": "冷酷枪女(直双马尾)"}
                 executed.append(f"切换造型为「{names[fk]}」")
         elif cmd == "todo" and len(parts) >= 2:
             todo_txt = ":".join(parts[1:]).strip()
@@ -129,6 +132,12 @@ def execute_pet_actions(pet, actions: List[str]) -> List[str]:
             if pet.pomodoro_remaining <= 0:
                 pet.toggle_pomodoro()
                 executed.append("已开启 25 分钟番茄钟")
+        elif cmd == "gaming":
+            pet.start_gaming()
+            executed.append("进入拿手柄打游戏状态")
+        elif cmd == "exclusive":
+            pet.start_exclusive_action()
+            executed.append("触发当前造型专属招牌动作")
         elif cmd == "sleep":
             pet.start_sleep()
             executed.append("进入打瞌睡状态")
@@ -183,9 +192,10 @@ def build_dynamic_system_prompt(pet, custom_prompt: str) -> str:
     aff = int(data.get("affection", 0))
     title = get_title_info(aff)[0][1]
     form_desc = {
-        "angel": "天使猫猫日常露耳造型（软萌甜美）",
-        "hooded": "白蓝 X 纽扣猫耳兜帽比心造型（软绵绵窝在兜帽里）",
-        "gunner": "三周年冷酷枪女直双马尾造型（说话带一点酷飒 FPS 选手反差萌）",
+        "angel": "天使猫猫日常露耳造型（软萌甜美，专属动作是展翅飘浮撒糖）",
+        "subculture": "亚文化粉短发灰猫耳帽+粉黑棒球棍造型（酷甜摇滚风，专属动作是全垒打挥棒）",
+        "hooded": "亚文化粉短发灰猫耳帽+粉黑棒球棍造型（酷甜摇滚风，专属动作是全垒打挥棒）",
+        "gunner": "冷酷枪女直双马尾造型（潮酷 FPS 选手反差萌，专属动作是战术瞄准架枪）",
     }.get(data.get("form", "angel"), "天使猫猫日常造型")
 
     now = datetime.datetime.now()
@@ -381,34 +391,31 @@ class AISettingsDialog:
         win = tk.Toplevel(parent)
         self.win = win
         win.title("⚙️ 自定义大模型 API 设置")
-        win.configure(bg="#FFF6FA")
+        apply_window_theme(win, icon_path=self.chat_win.pet.app_dir / "assets" / "app_icon.ico", topmost=True)
         win.resizable(True, True)
-        win.attributes("-topmost", True)
 
-        dpi = max(1.0, win.winfo_fpixels("1i") / 96.0)
-        pad = int(12 * dpi)
+        dpi = get_dpi(win)
+        pad = int(15 * dpi)
         cfg = self.client.config
 
         # 顶部说明
-        top = tk.Frame(win, bg="#FFE6F0", padx=pad, pady=int(10 * dpi))
-        top.pack(fill=tk.X, padx=pad, pady=(pad, int(8 * dpi)))
-        tk.Label(
-            top,
-            text="🔌 自定义大模型 API 配置（配置仅保存在本地 pet_ai_config.json）",
-            font=("Microsoft YaHei UI", 10, "bold"),
-            fg="#4A2535",
-            bg="#FFE6F0",
-            anchor="w",
-        ).pack(fill=tk.X)
+        top = make_header_card(
+            win,
+            title="🔌 自定义大模型 API 配置",
+            subtitle="配置仅保存在本地 pet_ai_config.json · 支持 DeepSeek / 千问 / Gemini / 本地 Ollama 等",
+            dpi=dpi,
+        )
+        top.pack(fill=tk.X, padx=pad, pady=(pad, int(10 * dpi)))
 
-        form = tk.Frame(win, bg="#FFFFFF", bd=1, relief="solid", padx=pad, pady=pad)
-        form.pack(fill=tk.BOTH, expand=True, padx=pad, pady=(0, int(8 * dpi)))
+        form_card = CardFrame(win, padx=int(15 * dpi), pady=int(14 * dpi))
+        form_card.pack(fill=tk.BOTH, expand=True, padx=pad, pady=(0, int(10 * dpi)))
+        form = form_card.body
 
-        lbl_font = ("Microsoft YaHei UI", 9, "bold")
-        inp_font = ("Microsoft YaHei UI", 9)
+        lbl_font = (THEME["font"], 9, "bold")
+        inp_font = (THEME["font"], 9)
 
         # Row 0: 服务商一键预设
-        tk.Label(form, text="常用服务商预设：", font=lbl_font, fg="#4A2535", bg="#FFFFFF", anchor="w").grid(row=0, column=0, sticky="w", pady=4)
+        tk.Label(form, text="常用服务商预设", font=lbl_font, fg=THEME["ink"], bg=THEME["card"], anchor="w").grid(row=0, column=0, sticky="w", pady=5)
         self.preset_var = tk.StringVar(value=cfg.get("preset", API_PRESETS[0][0]))
         combo = ttk.Combobox(
             form,
@@ -416,100 +423,109 @@ class AISettingsDialog:
             values=[p[0] for p in API_PRESETS],
             state="readonly",
             font=inp_font,
+            style="Sakura.TCombobox",
         )
-        combo.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(6, 0), pady=4)
+        combo.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=5)
         combo.bind("<<ComboboxSelected>>", self._on_preset_selected)
 
         # Row 1: 协议类型
-        tk.Label(form, text="接口协议类型：", font=lbl_font, fg="#4A2535", bg="#FFFFFF", anchor="w").grid(row=1, column=0, sticky="w", pady=4)
+        tk.Label(form, text="接口协议类型", font=lbl_font, fg=THEME["ink"], bg=THEME["card"], anchor="w").grid(row=1, column=0, sticky="w", pady=5)
         self.api_type_var = tk.StringVar(value=cfg.get("api_type", "openai"))
-        type_frame = tk.Frame(form, bg="#FFFFFF")
-        type_frame.grid(row=1, column=1, columnspan=2, sticky="w", padx=(6, 0), pady=4)
-        for val, text in [("openai", "OpenAI 兼容 (DeepSeek/千问/GLM/Ollama等)"), ("gemini", "Google Gemini 原生")]:
+        type_frame = tk.Frame(form, bg=THEME["card"])
+        type_frame.grid(row=1, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=5)
+        for val, text in [("openai", "OpenAI 兼容 (DeepSeek/千问/GLM/Ollama)"), ("gemini", "Google Gemini 原生")]:
             tk.Radiobutton(
                 type_frame,
                 text=text,
                 variable=self.api_type_var,
                 value=val,
-                font=("Microsoft YaHei UI", 8),
-                fg="#4A2535",
-                bg="#FFFFFF",
-                activebackground="#FFFFFF",
-                selectcolor="#FFE6F0",
-            ).pack(side=tk.LEFT, padx=(0, 8))
+                font=(THEME["font"], 8),
+                fg=THEME["ink"],
+                bg=THEME["card"],
+                activebackground=THEME["card"],
+                selectcolor="#FFE4EF",
+                cursor="hand2",
+            ).pack(side=tk.LEFT, padx=(0, 10))
 
         # Row 2: Base URL
-        tk.Label(form, text="接口地址 (URL)：", font=lbl_font, fg="#4A2535", bg="#FFFFFF", anchor="w").grid(row=2, column=0, sticky="w", pady=4)
-        self.entry_url = tk.Entry(form, font=inp_font, relief="solid", bd=1)
+        tk.Label(form, text="接口地址 (URL)", font=lbl_font, fg=THEME["ink"], bg=THEME["card"], anchor="w").grid(row=2, column=0, sticky="w", pady=5)
+        self.entry_url = StyledEntry(form, font=inp_font, padx=8, pady=4)
         self.entry_url.insert(0, cfg.get("base_url", ""))
-        self.entry_url.grid(row=2, column=1, columnspan=2, sticky="ew", padx=(6, 0), pady=4, ipady=2)
+        self.entry_url.grid(row=2, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=5)
 
         # Row 3: Model
-        tk.Label(form, text="模型名称 (Model)：", font=lbl_font, fg="#4A2535", bg="#FFFFFF", anchor="w").grid(row=3, column=0, sticky="w", pady=4)
-        self.entry_model = tk.Entry(form, font=inp_font, relief="solid", bd=1)
+        tk.Label(form, text="模型名称 (Model)", font=lbl_font, fg=THEME["ink"], bg=THEME["card"], anchor="w").grid(row=3, column=0, sticky="w", pady=5)
+        self.entry_model = StyledEntry(form, font=inp_font, padx=8, pady=4)
         self.entry_model.insert(0, cfg.get("model", ""))
-        self.entry_model.grid(row=3, column=1, columnspan=2, sticky="ew", padx=(6, 0), pady=4, ipady=2)
+        self.entry_model.grid(row=3, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=5)
 
         # Row 4: API Key
-        tk.Label(form, text="API Key：", font=lbl_font, fg="#4A2535", bg="#FFFFFF", anchor="w").grid(row=4, column=0, sticky="w", pady=4)
-        self.entry_key = tk.Entry(form, font=inp_font, relief="solid", bd=1, show="*")
+        tk.Label(form, text="API Key", font=lbl_font, fg=THEME["ink"], bg=THEME["card"], anchor="w").grid(row=4, column=0, sticky="w", pady=5)
+        self.entry_key = StyledEntry(form, font=inp_font, show="*", padx=8, pady=4)
         self.entry_key.insert(0, cfg.get("api_key", ""))
-        self.entry_key.grid(row=4, column=1, sticky="ew", padx=(6, 4), pady=4, ipady=2)
-        self.btn_eye = tk.Button(
+        self.entry_key.grid(row=4, column=1, sticky="ew", padx=(8, 6), pady=5)
+        self.btn_eye = PillButton(
             form,
             text="显示",
             command=self._toggle_key_visibility,
-            font=("Microsoft YaHei UI", 8),
-            bg="#FFEBF2",
-            fg="#4A2535",
-            bd=0,
-            padx=8,
-            pady=3,
-            cursor="hand2",
+            variant="ghost",
+            font_size=8,
+            bold=False,
+            padx=10,
+            pady=4,
+            radius=8,
+            parent_bg=THEME["card"],
         )
-        self.btn_eye.grid(row=4, column=2, sticky="e", pady=4)
+        self.btn_eye.grid(row=4, column=2, sticky="e", pady=5)
 
         # Row 5: Temperature & 记忆轮数
-        tk.Label(form, text="温度 / 记忆轮数：", font=lbl_font, fg="#4A2535", bg="#FFFFFF", anchor="w").grid(row=5, column=0, sticky="w", pady=4)
-        param_row = tk.Frame(form, bg="#FFFFFF")
-        param_row.grid(row=5, column=1, columnspan=2, sticky="w", padx=(6, 0), pady=4)
-        tk.Label(param_row, text="Temperature:", font=("Microsoft YaHei UI", 8), fg="#7A495D", bg="#FFFFFF").pack(side=tk.LEFT)
-        self.entry_temp = tk.Entry(param_row, width=6, font=inp_font, relief="solid", bd=1)
+        tk.Label(form, text="温度 / 记忆轮数", font=lbl_font, fg=THEME["ink"], bg=THEME["card"], anchor="w").grid(row=5, column=0, sticky="w", pady=5)
+        param_row = tk.Frame(form, bg=THEME["card"])
+        param_row.grid(row=5, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=5)
+        tk.Label(param_row, text="Temperature", font=(THEME["font"], 8), fg=THEME["ink_muted"], bg=THEME["card"]).pack(side=tk.LEFT)
+        self.entry_temp = StyledEntry(param_row, width=6, font=inp_font, padx=6, pady=3)
         self.entry_temp.insert(0, str(cfg.get("temperature", 0.85)))
-        self.entry_temp.pack(side=tk.LEFT, padx=(4, 12))
-        tk.Label(param_row, text="上下文轮数:", font=("Microsoft YaHei UI", 8), fg="#7A495D", bg="#FFFFFF").pack(side=tk.LEFT)
-        self.entry_hist = tk.Entry(param_row, width=5, font=inp_font, relief="solid", bd=1)
+        self.entry_temp.pack(side=tk.LEFT, padx=(6, 14))
+        tk.Label(param_row, text="上下文轮数", font=(THEME["font"], 8), fg=THEME["ink_muted"], bg=THEME["card"]).pack(side=tk.LEFT)
+        self.entry_hist = StyledEntry(param_row, width=5, font=inp_font, padx=6, pady=3)
         self.entry_hist.insert(0, str(cfg.get("max_history", 10)))
-        self.entry_hist.pack(side=tk.LEFT, padx=4)
+        self.entry_hist.pack(side=tk.LEFT, padx=6)
 
         # Row 6: 人设 System Prompt
-        prompt_head = tk.Frame(form, bg="#FFFFFF")
-        prompt_head.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(8, 2))
-        tk.Label(prompt_head, text="🎭 小只芋人设提示词 (System Prompt)：", font=lbl_font, fg="#D95380", bg="#FFFFFF").pack(side=tk.LEFT)
-        tk.Button(
+        prompt_head = tk.Frame(form, bg=THEME["card"])
+        prompt_head.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(10, 4))
+        tk.Label(prompt_head, text="🎭 小只芋人设提示词 (System Prompt)", font=lbl_font, fg=THEME["ink_accent"], bg=THEME["card"]).pack(side=tk.LEFT)
+        PillButton(
             prompt_head,
             text="恢复默认人设",
             command=self._reset_prompt,
-            font=("Microsoft YaHei UI", 8),
-            bg="#FFEBF2",
-            fg="#7A495D",
-            bd=0,
-            padx=6,
-            pady=2,
-            cursor="hand2",
+            variant="ghost",
+            font_size=8,
+            bold=False,
+            padx=9,
+            pady=3,
+            radius=8,
+            parent_bg=THEME["card"],
         ).pack(side=tk.RIGHT)
 
+        prompt_wrap = tk.Frame(form, bg=THEME["input_border"], padx=1, pady=1)
+        prompt_wrap.grid(row=7, column=0, columnspan=3, sticky="nsew", pady=(2, 4))
         self.txt_prompt = scrolledtext.ScrolledText(
-            form,
-            font=("Microsoft YaHei UI", 8),
-            bg="#FFFBFD",
-            fg="#4A2535",
-            relief="solid",
-            bd=1,
+            prompt_wrap,
+            font=(THEME["font"], 8),
+            bg=THEME["inset"],
+            fg=THEME["ink"],
+            insertbackground=THEME["accent"],
+            selectbackground=THEME["select_bg"],
+            selectforeground=THEME["ink"],
+            relief="flat",
+            bd=0,
+            padx=8,
+            pady=6,
             height=6,
             wrap=tk.WORD,
         )
-        self.txt_prompt.grid(row=7, column=0, columnspan=3, sticky="nsew", pady=(2, 6))
+        self.txt_prompt.pack(fill=tk.BOTH, expand=True)
         self.txt_prompt.insert("1.0", cfg.get("system_prompt", DEFAULT_SYSTEM_PROMPT))
 
         form.columnconfigure(1, weight=1)
@@ -518,52 +534,47 @@ class AISettingsDialog:
         # 测试状态栏 + 底部按钮
         self.lbl_test = tk.Label(
             win,
-            text="提示：本地 Ollama 可不填 API Key；其他在线服务商填入自己的 Key 后点「测试连接」验证。",
-            font=("Microsoft YaHei UI", 8),
-            fg="#7A495D",
-            bg="#FFF6FA",
+            text="提示：本地 Ollama 可不填 API Key；其他在线服务商填入 Key 后点「测试连接」验证。",
+            font=(THEME["font"], 8),
+            fg=THEME["ink_muted"],
+            bg=THEME["bg"],
             anchor="w",
             justify=tk.LEFT,
         )
-        self.lbl_test.pack(fill=tk.X, padx=pad, pady=(0, 6))
+        self.lbl_test.pack(fill=tk.X, padx=pad, pady=(0, int(8 * dpi)))
 
-        btn_bar = tk.Frame(win, bg="#FFF6FA")
+        btn_bar = tk.Frame(win, bg=THEME["bg"])
         btn_bar.pack(fill=tk.X, padx=pad, pady=(0, pad))
-        self.btn_test = tk.Button(
+        self.btn_test = PillButton(
             btn_bar,
             text="🔌 测试连接",
             command=self._run_test,
-            font=("Microsoft YaHei UI", 9, "bold"),
-            bg="#FFDBE8",
-            fg="#4A2535",
-            activebackground="#F9BBD1",
-            bd=0,
-            padx=int(12 * dpi),
+            variant="soft",
+            font_size=9,
+            bold=True,
+            padx=int(14 * dpi),
             pady=int(6 * dpi),
-            cursor="hand2",
+            parent_bg=THEME["bg"],
         )
         self.btn_test.pack(side=tk.LEFT)
 
-        tk.Button(
+        PillButton(
             btn_bar,
             text="💾 保存配置",
             command=self._save_and_close,
-            font=("Microsoft YaHei UI", 9, "bold"),
-            bg="#F26D94",
-            fg="#FFFFFF",
-            activebackground="#D95380",
-            activeforeground="#FFFFFF",
-            bd=0,
-            padx=int(16 * dpi),
+            variant="primary",
+            font_size=9,
+            bold=True,
+            padx=int(18 * dpi),
             pady=int(6 * dpi),
-            cursor="hand2",
+            parent_bg=THEME["bg"],
         ).pack(side=tk.RIGHT)
 
         win.update_idletasks()
         wl, wt, wr, wb = get_work_area()
-        fit_w = min(wr - wl - 48, max(int(560 * dpi), win.winfo_reqwidth() + int(24 * dpi)))
-        fit_h = min(wb - wt - 48, max(int(520 * dpi), win.winfo_reqheight() + int(16 * dpi)))
-        win.minsize(int(460 * dpi), int(420 * dpi))
+        fit_w = min(wr - wl - 48, max(int(580 * dpi), win.winfo_reqwidth() + int(24 * dpi)))
+        fit_h = min(wb - wt - 48, max(int(540 * dpi), win.winfo_reqheight() + int(16 * dpi)))
+        win.minsize(int(480 * dpi), int(440 * dpi))
         cx = wl + (wr - wl - fit_w) // 2
         cy = wt + (wb - wt - fit_h) // 2
         win.geometry(f"{fit_w}x{fit_h}+{cx}+{cy}")
@@ -581,7 +592,7 @@ class AISettingsDialog:
 
     def _toggle_key_visibility(self):
         self._show_key = not self._show_key
-        self.entry_key.config(show="" if self._show_key else "*")
+        self.entry_key.config_entry(show="" if self._show_key else "*")
         self.btn_eye.config(text="隐藏" if self._show_key else "显示")
 
     def _reset_prompt(self):
@@ -670,116 +681,120 @@ class AIChatWindow:
         win = tk.Toplevel(self.pet.root)
         self.win = win
         win.title("💬 和小只芋聊天 (自定义大模型 AI)")
-        win.configure(bg="#FFF6FA")
+        apply_window_theme(win, icon_path=self.pet.app_dir / "assets" / "app_icon.ico", topmost=True)
         win.resizable(True, True)
-        win.attributes("-topmost", True)
 
-        dpi = max(1.0, win.winfo_fpixels("1i") / 96.0)
-        pad = int(12 * dpi)
+        dpi = get_dpi(win)
+        pad = int(15 * dpi)
 
         # 顶部栏：状态 + 设置 + 清空
-        header = tk.Frame(win, bg="#FFE6F0", padx=pad, pady=int(10 * dpi))
-        header.pack(fill=tk.X, padx=pad, pady=(pad, int(8 * dpi)))
+        header = CardFrame(
+            win,
+            bg=THEME["surface"],
+            border=THEME["surface_border"],
+            shadow="#F3DFE8",
+            padx=int(14 * dpi),
+            pady=int(11 * dpi),
+        )
+        header.pack(fill=tk.X, padx=pad, pady=(pad, int(10 * dpi)))
 
-        left_h = tk.Frame(header, bg="#FFE6F0")
+        h_row = tk.Frame(header.body, bg=THEME["surface"])
+        h_row.pack(fill=tk.X)
+
+        left_h = tk.Frame(h_row, bg=THEME["surface"])
         left_h.pack(side=tk.LEFT, fill=tk.X, expand=True)
         tk.Label(
             left_h,
             text="💬 小只芋 AI 聊天室",
-            font=("Microsoft YaHei UI", 11, "bold"),
-            fg="#4A2535",
-            bg="#FFE6F0",
+            font=(THEME["font"], 11, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["surface"],
             anchor="w",
         ).pack(fill=tk.X)
         self.lbl_status = tk.Label(
             left_h,
             text="",
-            font=("Microsoft YaHei UI", 8),
-            fg="#7A495D",
-            bg="#FFE6F0",
+            font=(THEME["font"], 8),
+            fg=THEME["ink_muted"],
+            bg=THEME["surface"],
             anchor="w",
         )
-        self.lbl_status.pack(fill=tk.X, pady=(2, 0))
+        self.lbl_status.pack(fill=tk.X, pady=(int(3 * dpi), 0))
 
-        tk.Button(
-            header,
+        PillButton(
+            h_row,
             text="⚙️ API 设置",
             command=self.settings.show,
-            font=("Microsoft YaHei UI", 9, "bold"),
-            bg="#F26D94",
-            fg="#FFFFFF",
-            activebackground="#D95380",
-            activeforeground="#FFFFFF",
-            bd=0,
-            padx=int(10 * dpi),
+            variant="primary",
+            font_size=9,
+            bold=True,
+            padx=int(12 * dpi),
             pady=int(5 * dpi),
-            cursor="hand2",
-        ).pack(side=tk.RIGHT, padx=(6, 0))
+            radius=9,
+            parent_bg=THEME["surface"],
+        ).pack(side=tk.RIGHT, padx=(int(8 * dpi), 0))
 
-        tk.Button(
-            header,
+        PillButton(
+            h_row,
             text="🧹 清空记忆",
             command=self.clear_history,
-            font=("Microsoft YaHei UI", 8),
-            bg="#FFFFFF",
-            fg="#7A495D",
-            activebackground="#FFD6E6",
-            bd=0,
-            padx=int(8 * dpi),
+            variant="ghost",
+            font_size=8,
+            bold=False,
+            padx=int(10 * dpi),
             pady=int(5 * dpi),
-            cursor="hand2",
+            radius=9,
+            parent_bg=THEME["surface"],
         ).pack(side=tk.RIGHT)
 
         # 聊天记录显示区
-        chat_card = tk.Frame(win, bg="#FFFFFF", bd=1, relief="solid", padx=int(8 * dpi), pady=int(8 * dpi))
-        chat_card.pack(fill=tk.BOTH, expand=True, padx=pad, pady=(0, int(6 * dpi)))
+        chat_card = CardFrame(win, padx=int(10 * dpi), pady=int(10 * dpi))
+        chat_card.pack(fill=tk.BOTH, expand=True, padx=pad, pady=(0, int(10 * dpi)))
 
         self.chat_box = scrolledtext.ScrolledText(
-            chat_card,
-            font=("Microsoft YaHei UI", 9),
-            bg="#FFFBFD",
-            fg="#4A2535",
+            chat_card.body,
+            font=(THEME["font"], 9),
+            bg=THEME["card"],
+            fg=THEME["ink"],
+            selectbackground=THEME["select_bg"],
+            selectforeground=THEME["ink"],
             relief="flat",
+            bd=0,
+            padx=int(6 * dpi),
+            pady=int(4 * dpi),
             wrap=tk.WORD,
             state="disabled",
-            spacing1=4,
+            spacing1=3,
             spacing3=6,
         )
         self.chat_box.pack(fill=tk.BOTH, expand=True)
-        self.chat_box.tag_config("user_name", foreground="#4E83C9", font=("Microsoft YaHei UI", 9, "bold"))
-        self.chat_box.tag_config("pet_name", foreground="#D95380", font=("Microsoft YaHei UI", 9, "bold"))
-        self.chat_box.tag_config("sys", foreground="#966176", font=("Microsoft YaHei UI", 8, "italic"))
-        self.chat_box.tag_config("act", foreground="#1E874B", font=("Microsoft YaHei UI", 8, "bold"))
-        self.chat_box.tag_config("err", foreground="#C9335E", font=("Microsoft YaHei UI", 9))
+        self.chat_box.tag_config("user_name", foreground="#4A7EC7", font=(THEME["font"], 9, "bold"), lmargin1=8, lmargin2=8)
+        self.chat_box.tag_config("user_body", foreground=THEME["ink"], background="#F3F7FD", lmargin1=10, lmargin2=10, rmargin=12, spacing1=4, spacing3=6)
+        self.chat_box.tag_config("pet_name", foreground=THEME["ink_accent"], font=(THEME["font"], 9, "bold"), lmargin1=8, lmargin2=8)
+        self.chat_box.tag_config("pet_body", foreground=THEME["ink"], background="#FDF2F6", lmargin1=10, lmargin2=10, rmargin=12, spacing1=4, spacing3=6)
+        self.chat_box.tag_config("sys", foreground=THEME["ink_muted"], font=(THEME["font"], 8, "italic"), lmargin1=8, lmargin2=8)
+        self.chat_box.tag_config("act", foreground=THEME["ok_fg"], font=(THEME["font"], 8, "bold"), lmargin1=8, lmargin2=8)
+        self.chat_box.tag_config("err", foreground=THEME["danger_fg"], font=(THEME["font"], 9), lmargin1=8, lmargin2=8)
 
-        # 底部输入框 + 发送按钮（界面清爽，无预设闲聊词条干扰）
-        inp_bar = tk.Frame(win, bg="#FFF6FA")
+        # 底部输入框 + 发送按钮
+        inp_bar = tk.Frame(win, bg=THEME["bg"])
         inp_bar.pack(fill=tk.X, padx=pad, pady=(0, pad))
 
-        self.entry_msg = tk.Entry(
-            inp_bar,
-            font=("Microsoft YaHei UI", 10),
-            bg="#FFFFFF",
-            fg="#4A2535",
-            relief="solid",
-            bd=1,
-        )
-        self.entry_msg.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8), ipady=int(5 * dpi))
+        self.entry_msg = StyledEntry(inp_bar, font=(THEME["font"], 10), padx=int(10 * dpi), pady=int(6 * dpi))
+        self.entry_msg.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, int(8 * dpi)))
         self.entry_msg.bind("<Return>", lambda _e: self.send_message())
 
-        self.btn_send = tk.Button(
+        self.btn_send = PillButton(
             inp_bar,
             text="发送 ➤",
             command=self.send_message,
-            font=("Microsoft YaHei UI", 9, "bold"),
-            bg="#F26D94",
-            fg="#FFFFFF",
-            activebackground="#D95380",
-            activeforeground="#FFFFFF",
-            bd=0,
-            padx=int(14 * dpi),
-            pady=int(6 * dpi),
-            cursor="hand2",
+            variant="primary",
+            font_size=9,
+            bold=True,
+            padx=int(16 * dpi),
+            pady=int(7 * dpi),
+            radius=10,
+            parent_bg=THEME["bg"],
         )
         self.btn_send.pack(side=tk.RIGHT)
 
@@ -826,9 +841,11 @@ class AIChatWindow:
     def _append_msg(self, sender: str, text: str, tag: str):
         if not (self.chat_box and tk.Text.winfo_exists(self.chat_box)):
             return
+        body_tag = "pet_body" if tag == "pet_name" else "user_body"
         self.chat_box.config(state="normal")
-        self.chat_box.insert(tk.END, f"{sender}：\n", tag)
-        self.chat_box.insert(tk.END, f"{text}\n\n")
+        self.chat_box.insert(tk.END, f"{sender}\n", tag)
+        self.chat_box.insert(tk.END, f" {text} \n", body_tag)
+        self.chat_box.insert(tk.END, "\n")
         self.chat_box.see(tk.END)
         self.chat_box.config(state="disabled")
 
@@ -873,7 +890,7 @@ class AIChatWindow:
             self.history = self.history[-max_msgs:]
 
         self._busy = True
-        if self.btn_send and tk.Button.winfo_exists(self.btn_send):
+        if self.btn_send and self.btn_send.winfo_exists():
             self.btn_send.config(state="disabled", text="思考中...")
 
         sys_prompt = build_dynamic_system_prompt(
@@ -887,7 +904,7 @@ class AIChatWindow:
 
                 def _done_ok():
                     self._busy = False
-                    if self.btn_send and tk.Button.winfo_exists(self.btn_send):
+                    if self.btn_send and self.btn_send.winfo_exists():
                         self.btn_send.config(state="normal", text="发送 ➤")
                     clean_reply, actions = extract_actions(reply)
                     if not clean_reply:
@@ -914,7 +931,7 @@ class AIChatWindow:
 
                 def _done_err():
                     self._busy = False
-                    if self.btn_send and tk.Button.winfo_exists(self.btn_send):
+                    if self.btn_send and self.btn_send.winfo_exists():
                         self.btn_send.config(state="normal", text="发送 ➤")
                     if self.history and self.history[-1]["role"] == "user":
                         self.history.pop()
@@ -952,7 +969,7 @@ class AIChatWindow:
             self.history = self.history[-max_msgs:]
 
         self._busy = True
-        if self.btn_send and tk.Button.winfo_exists(self.btn_send):
+        if self.btn_send and self.btn_send.winfo_exists():
             self.btn_send.config(state="disabled", text="思考中...")
 
         # 桌宠进入轻微思考提示
@@ -973,7 +990,7 @@ class AIChatWindow:
 
     def _on_reply_ok(self, reply: str):
         self._busy = False
-        if self.btn_send and tk.Button.winfo_exists(self.btn_send):
+        if self.btn_send and self.btn_send.winfo_exists():
             self.btn_send.config(state="normal", text="发送 ➤")
 
         clean_reply, actions = extract_actions(reply)
@@ -1010,7 +1027,7 @@ class AIChatWindow:
 
         self._append_msg("✨ AI 魔法", user_display, "user_name")
         self._busy = True
-        if self.btn_send and tk.Button.winfo_exists(self.btn_send):
+        if self.btn_send and self.btn_send.winfo_exists():
             self.btn_send.config(state="disabled", text="施法中...")
         self.pet.say(thinking_tip, duration_ms=7000)
 
@@ -1100,7 +1117,7 @@ class AIChatWindow:
 
     def _on_reply_err(self, err_msg: str):
         self._busy = False
-        if self.btn_send and tk.Button.winfo_exists(self.btn_send):
+        if self.btn_send and self.btn_send.winfo_exists():
             self.btn_send.config(state="normal", text="发送 ➤")
         # 撤回失败的那条用户输入，避免污染后续上下文
         if self.history and self.history[-1]["role"] == "user":

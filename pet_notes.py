@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from pet_system import get_work_area
+from pet_ui import THEME, CardFrame, PillButton, StyledEntry, apply_window_theme, get_dpi, make_header_card
 
 
 class StickyNotesWindow:
@@ -74,103 +75,102 @@ class StickyNotesWindow:
         win = tk.Toplevel(self.pet.root)
         self.win = win
         win.title("📝 小只芋的桌面便签本")
-        win.configure(bg="#FFF6FA")
+        apply_window_theme(win, icon_path=self.pet.app_dir / "assets" / "app_icon.ico", topmost=True)
         win.resizable(True, True)
-        win.attributes("-topmost", True)
         win.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        dpi = max(1.0, win.winfo_fpixels("1i") / 96.0)
-        pad = int(12 * dpi)
+        dpi = get_dpi(win)
+        pad = int(15 * dpi)
 
         # 标题栏
-        top = tk.Frame(win, bg="#FFE6F0", padx=pad, pady=int(10 * dpi))
-        top.pack(fill=tk.X, padx=pad, pady=(pad, int(8 * dpi)))
-        tk.Label(
-            top,
-            text="📝 小只芋的随手便签 & 待办清单",
-            font=("Microsoft YaHei UI", 11, "bold"),
-            fg="#4A2535",
-            bg="#FFE6F0",
-            anchor="w",
-        ).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        top = make_header_card(
+            win,
+            title="📝 小只芋的随手便签 & 待办清单",
+            subtitle="随时记录待办与灵感，自动本地保存 · 也可在 AI 气泡里直接说帮我加待办",
+            dpi=dpi,
+        )
+        top.pack(fill=tk.X, padx=pad, pady=(pad, int(10 * dpi)))
 
         # 待办输入行
-        add_bar = tk.Frame(win, bg="#FFF6FA")
-        add_bar.pack(fill=tk.X, padx=pad, pady=(0, int(6 * dpi)))
-        self.entry_todo = tk.Entry(
-            add_bar,
-            font=("Microsoft YaHei UI", 9),
-            bg="#FFFFFF",
-            fg="#4A2535",
-            relief="solid",
-            bd=1,
-        )
-        self.entry_todo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6), ipady=int(3 * dpi))
+        add_bar = tk.Frame(win, bg=THEME["bg"])
+        add_bar.pack(fill=tk.X, padx=pad, pady=(0, int(10 * dpi)))
+        self.entry_todo = StyledEntry(add_bar, font=(THEME["font"], 9), padx=int(9 * dpi), pady=int(5 * dpi))
+        self.entry_todo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, int(8 * dpi)))
         self.entry_todo.bind("<Return>", lambda _e: self._add_todo())
 
-        tk.Button(
+        PillButton(
             add_bar,
             text="＋ 添加待办",
             command=self._add_todo,
-            font=("Microsoft YaHei UI", 9, "bold"),
-            bg="#F2729B",
-            fg="#FFFFFF",
-            activebackground="#D95380",
-            activeforeground="#FFFFFF",
-            bd=0,
-            padx=int(10 * dpi),
-            pady=int(4 * dpi),
-            cursor="hand2",
+            variant="primary",
+            font_size=9,
+            bold=True,
+            padx=int(12 * dpi),
+            pady=int(6 * dpi),
+            parent_bg=THEME["bg"],
         ).pack(side=tk.RIGHT)
 
         # 待办列表区
-        todo_card = tk.Frame(win, bg="#FFFFFF", bd=1, relief="solid", padx=int(10 * dpi), pady=int(8 * dpi))
-        todo_card.pack(fill=tk.X, padx=pad, pady=(0, int(8 * dpi)))
+        todo_card = CardFrame(win, padx=int(13 * dpi), pady=int(11 * dpi))
+        todo_card.pack(fill=tk.X, padx=pad, pady=(0, int(10 * dpi)))
 
-        todo_head = tk.Frame(todo_card, bg="#FFFFFF")
-        todo_head.pack(fill=tk.X, pady=(0, 4))
+        todo_head = tk.Frame(todo_card.body, bg=THEME["card"])
+        todo_head.pack(fill=tk.X, pady=(0, int(6 * dpi)))
         tk.Label(
             todo_head,
             text="✅ 今日待办",
-            font=("Microsoft YaHei UI", 9, "bold"),
-            fg="#D95380",
-            bg="#FFFFFF",
+            font=(THEME["font"], 9, "bold"),
+            fg=THEME["ink_accent"],
+            bg=THEME["card"],
         ).pack(side=tk.LEFT)
-        tk.Button(
+        PillButton(
             todo_head,
             text="清理已完成",
             command=self._clear_done,
-            font=("Microsoft YaHei UI", 8),
-            bg="#FFEBF2",
-            fg="#7A495D",
-            bd=0,
-            padx=6,
-            pady=2,
-            cursor="hand2",
+            variant="ghost",
+            font_size=8,
+            bold=False,
+            padx=int(9 * dpi),
+            pady=int(3 * dpi),
+            radius=8,
+            parent_bg=THEME["card"],
         ).pack(side=tk.RIGHT)
 
-        self.todo_frame = tk.Frame(todo_card, bg="#FFFFFF")
+        self.todo_frame = tk.Frame(todo_card.body, bg=THEME["card"])
         self.todo_frame.pack(fill=tk.X)
         self._render_todos()
 
         # 自由随手记区
-        memo_card = tk.Frame(win, bg="#FFFFFF", bd=1, relief="solid", padx=int(10 * dpi), pady=int(8 * dpi))
+        memo_card = CardFrame(win, padx=int(13 * dpi), pady=int(11 * dpi))
         memo_card.pack(fill=tk.BOTH, expand=True, padx=pad, pady=(0, pad))
         tk.Label(
-            memo_card,
-            text="✏️ 随手记（自动保存）",
-            font=("Microsoft YaHei UI", 9, "bold"),
-            fg="#D95380",
-            bg="#FFFFFF",
+            memo_card.body,
+            text="✏️ 随手记（实时自动保存）",
+            font=(THEME["font"], 9, "bold"),
+            fg=THEME["ink_accent"],
+            bg=THEME["card"],
             anchor="w",
-        ).pack(fill=tk.X, pady=(0, 4))
+        ).pack(fill=tk.X, pady=(0, int(6 * dpi)))
 
+        memo_box = tk.Frame(
+            memo_card.body,
+            bg=THEME["inset_border"],
+            padx=1,
+            pady=1,
+        )
+        memo_box.pack(fill=tk.BOTH, expand=True)
         self.txt_memo = tk.Text(
-            memo_card,
-            font=("Microsoft YaHei UI", 9),
-            bg="#FFFBFD",
-            fg="#4A2535",
+            memo_box,
+            font=(THEME["font"], 9),
+            bg=THEME["inset"],
+            fg=THEME["ink"],
+            insertbackground=THEME["accent"],
+            selectbackground=THEME["select_bg"],
+            selectforeground=THEME["ink"],
             relief="flat",
+            bd=0,
+            padx=int(8 * dpi),
+            pady=int(6 * dpi),
             wrap=tk.WORD,
             height=6,
         )
@@ -180,9 +180,9 @@ class StickyNotesWindow:
 
         win.update_idletasks()
         wl, wt, wr, wb = get_work_area()
-        fit_w = min(wr - wl - 48, max(int(380 * dpi), win.winfo_reqwidth() + int(20 * dpi)))
-        fit_h = min(wb - wt - 48, max(int(420 * dpi), win.winfo_reqheight() + int(20 * dpi)))
-        win.minsize(int(320 * dpi), int(320 * dpi))
+        fit_w = min(wr - wl - 48, max(int(420 * dpi), win.winfo_reqwidth() + int(20 * dpi)))
+        fit_h = min(wb - wt - 48, max(int(450 * dpi), win.winfo_reqheight() + int(20 * dpi)))
+        win.minsize(int(350 * dpi), int(360 * dpi))
         cx = wl + (wr - wl - fit_w) // 2
         cy = wt + (wb - wt - fit_h) // 2
         win.geometry(f"{fit_w}x{fit_h}+{cx}+{cy}")
@@ -206,11 +206,18 @@ class StickyNotesWindow:
             return
 
         for idx, item in enumerate(todos):
-            row = tk.Frame(self.todo_frame, bg="#FFFFFF")
+            row = tk.Frame(
+                self.todo_frame,
+                bg=THEME["inset"],
+                highlightthickness=1,
+                highlightbackground=THEME["inset_border"],
+                padx=6,
+                pady=3,
+            )
             row.pack(fill=tk.X, pady=2)
             var = tk.BooleanVar(value=bool(item.get("done", False)))
-            font_style = ("Microsoft YaHei UI", 9, "overstrike") if var.get() else ("Microsoft YaHei UI", 9)
-            fg_col = "#A68A96" if var.get() else "#4A2535"
+            font_style = (THEME["font"], 9, "overstrike") if var.get() else (THEME["font"], 9)
+            fg_col = "#A88A97" if var.get() else THEME["ink"]
 
             cb = tk.Checkbutton(
                 row,
@@ -219,9 +226,9 @@ class StickyNotesWindow:
                 command=lambda i=idx, v=var: self._toggle_todo(i, v.get()),
                 font=font_style,
                 fg=fg_col,
-                bg="#FFFFFF",
-                activebackground="#FFFFFF",
-                selectcolor="#FFE6F0",
+                bg=THEME["inset"],
+                activebackground=THEME["inset"],
+                selectcolor="#FFE4EF",
                 anchor="w",
                 cursor="hand2",
             )
@@ -231,12 +238,13 @@ class StickyNotesWindow:
                 row,
                 text="✕",
                 command=lambda i=idx: self._delete_todo(i),
-                font=("Microsoft YaHei UI", 8),
-                bg="#FFFFFF",
-                fg="#C27D98",
-                activebackground="#FFE6F0",
+                font=(THEME["font"], 8),
+                bg=THEME["inset"],
+                fg="#C2869E",
+                activebackground="#FFE2EC",
+                activeforeground=THEME["danger_fg"],
                 bd=0,
-                padx=4,
+                padx=5,
                 cursor="hand2",
             ).pack(side=tk.RIGHT)
 
@@ -310,145 +318,140 @@ class ReminderCenterWindow:
         win = tk.Toplevel(self.pet.root)
         self.win = win
         win.title("⏰ 小只芋 · 提醒与专注中心")
-        win.configure(bg="#FFF6FA")
+        apply_window_theme(win, icon_path=self.pet.app_dir / "assets" / "app_icon.ico", topmost=True)
         win.resizable(True, True)
-        win.attributes("-topmost", True)
 
-        dpi = max(1.0, win.winfo_fpixels("1i") / 96.0)
-        pad = int(14 * dpi)
+        dpi = get_dpi(win)
+        pad = int(15 * dpi)
 
         # 顶部说明
-        top = tk.Frame(win, bg="#FFE6F0", padx=pad, pady=int(10 * dpi))
-        top.pack(fill=tk.X, padx=pad, pady=(pad, int(8 * dpi)))
-        tk.Label(
-            top,
-            text="⏰ 提醒与专注中心（由小只芋亲自监督）",
-            font=("Microsoft YaHei UI", 11, "bold"),
-            fg="#4A2535",
-            bg="#FFE6F0",
-            anchor="w",
-        ).pack(fill=tk.X)
+        top = make_header_card(
+            win,
+            title="⏰ 提醒与专注中心",
+            subtitle="由小只芋亲自监督 · 番茄钟期间自动切换安静伴读模式不乱跑",
+            dpi=dpi,
+        )
+        top.pack(fill=tk.X, padx=pad, pady=(pad, int(10 * dpi)))
 
         # 1. 番茄钟 & 自定义倒计时卡片
-        card1 = tk.Frame(win, bg="#FFFFFF", bd=1, relief="solid", padx=pad, pady=int(12 * dpi))
-        card1.pack(fill=tk.X, padx=pad, pady=int(6 * dpi))
+        card1 = CardFrame(win, padx=int(14 * dpi), pady=int(12 * dpi))
+        card1.pack(fill=tk.X, padx=pad, pady=(0, int(10 * dpi)))
 
         tk.Label(
-            card1,
+            card1.body,
             text="🍅 专注番茄钟 & ⏳ 自定义倒计时",
-            font=("Microsoft YaHei UI", 10, "bold"),
-            fg="#D95380",
-            bg="#FFFFFF",
+            font=(THEME["font"], 10, "bold"),
+            fg=THEME["ink_accent"],
+            bg=THEME["card"],
             anchor="w",
         ).pack(fill=tk.X)
 
         self.lbl_timer_status = tk.Label(
-            card1,
+            card1.body,
             text="",
-            font=("Microsoft YaHei UI", 9, "bold"),
-            fg="#4A2535",
-            bg="#FFFFFF",
+            font=(THEME["font"], 9, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["card"],
             anchor="w",
         )
-        self.lbl_timer_status.pack(fill=tk.X, pady=(4, 8))
+        self.lbl_timer_status.pack(fill=tk.X, pady=(int(4 * dpi), int(8 * dpi)))
 
-        pomo_row = tk.Frame(card1, bg="#FFFFFF")
-        pomo_row.pack(fill=tk.X, pady=(0, 8))
-        tk.Button(
-            pomo_row,
-            text="🍅 开启/停止 25 分钟番茄钟 (+10好感)",
+        PillButton(
+            card1.body,
+            text="🍅 开启 / 停止 25 分钟番茄钟  (+10 好感)",
             command=lambda: (self.pet.toggle_pomodoro(), self.refresh()),
-            font=("Microsoft YaHei UI", 9, "bold"),
-            bg="#F26D94",
-            fg="#FFFFFF",
-            activebackground="#D95380",
-            activeforeground="#FFFFFF",
-            bd=0,
-            padx=int(10 * dpi),
-            pady=int(6 * dpi),
-            cursor="hand2",
-        ).pack(fill=tk.X)
+            variant="primary",
+            font_size=9,
+            bold=True,
+            padx=int(12 * dpi),
+            pady=int(7 * dpi),
+            parent_bg=THEME["card"],
+        ).pack(fill=tk.X, pady=(0, int(10 * dpi)))
 
-        custom_row = tk.Frame(card1, bg="#FFFFFF")
-        custom_row.pack(fill=tk.X, pady=(4, 0))
-        tk.Label(custom_row, text="自定义：", font=("Microsoft YaHei UI", 9), fg="#5A3343", bg="#FFFFFF").pack(side=tk.LEFT)
-        self.entry_mins = tk.Entry(custom_row, width=5, font=("Microsoft YaHei UI", 9), relief="solid", bd=1)
+        custom_row = tk.Frame(card1.body, bg=THEME["card"])
+        custom_row.pack(fill=tk.X)
+        tk.Label(custom_row, text="自定义", font=(THEME["font"], 9), fg=THEME["ink_body"], bg=THEME["card"]).pack(side=tk.LEFT)
+        self.entry_mins = StyledEntry(custom_row, width=5, font=(THEME["font"], 9), padx=6, pady=4)
         self.entry_mins.insert(0, "10")
-        self.entry_mins.pack(side=tk.LEFT, padx=4, ipady=2)
-        tk.Label(custom_row, text="分钟，事项：", font=("Microsoft YaHei UI", 9), fg="#5A3343", bg="#FFFFFF").pack(side=tk.LEFT)
-        self.entry_label = tk.Entry(custom_row, font=("Microsoft YaHei UI", 9), relief="solid", bd=1)
+        self.entry_mins.pack(side=tk.LEFT, padx=5)
+        tk.Label(custom_row, text="分钟 · 事项", font=(THEME["font"], 9), fg=THEME["ink_body"], bg=THEME["card"]).pack(side=tk.LEFT)
+        self.entry_label = StyledEntry(custom_row, font=(THEME["font"], 9), padx=7, pady=4)
         self.entry_label.insert(0, "休息一下")
-        self.entry_label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4, ipady=2)
-        tk.Button(
+        self.entry_label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+        PillButton(
             custom_row,
             text="开始",
             command=self._start_custom,
-            font=("Microsoft YaHei UI", 9, "bold"),
-            bg="#FFDBE8",
-            fg="#4A2535",
-            activebackground="#F9BBD1",
-            bd=0,
-            padx=int(10 * dpi),
-            pady=int(4 * dpi),
-            cursor="hand2",
+            variant="soft",
+            font_size=9,
+            bold=True,
+            padx=int(12 * dpi),
+            pady=int(5 * dpi),
+            parent_bg=THEME["card"],
         ).pack(side=tk.RIGHT)
 
-        # 2. 定时提醒清单卡片（支持手动添加与 AI 聊天自动写入）
-        card_sched = tk.Frame(win, bg="#FFFFFF", bd=1, relief="solid", padx=pad, pady=int(12 * dpi))
-        card_sched.pack(fill=tk.X, padx=pad, pady=int(6 * dpi))
+        # 2. 定时提醒清单卡片
+        card_sched = CardFrame(win, padx=int(14 * dpi), pady=int(12 * dpi))
+        card_sched.pack(fill=tk.X, padx=pad, pady=(0, int(10 * dpi)))
 
         tk.Label(
-            card_sched,
-            text="🔔 指定时间提醒（也可直接在 AI 聊天气泡里说“15:30 提醒我开会”）",
-            font=("Microsoft YaHei UI", 10, "bold"),
-            fg="#D95380",
-            bg="#FFFFFF",
+            card_sched.body,
+            text="🔔 指定时间提醒",
+            font=(THEME["font"], 10, "bold"),
+            fg=THEME["ink_accent"],
+            bg=THEME["card"],
             anchor="w",
-        ).pack(fill=tk.X, pady=(0, 6))
+        ).pack(fill=tk.X)
+        tk.Label(
+            card_sched.body,
+            text="也可直接在 AI 聊天气泡里说“15:30 提醒我开会”自动写入",
+            font=(THEME["font"], 8),
+            fg=THEME["ink_muted"],
+            bg=THEME["card"],
+            anchor="w",
+        ).pack(fill=tk.X, pady=(2, int(8 * dpi)))
 
-        sched_row = tk.Frame(card_sched, bg="#FFFFFF")
-        sched_row.pack(fill=tk.X, pady=(0, 6))
-        tk.Label(sched_row, text="时间：", font=("Microsoft YaHei UI", 9), fg="#5A3343", bg="#FFFFFF").pack(side=tk.LEFT)
-        self.entry_sched_time = tk.Entry(sched_row, width=10, font=("Microsoft YaHei UI", 9), relief="solid", bd=1)
+        sched_row = tk.Frame(card_sched.body, bg=THEME["card"])
+        sched_row.pack(fill=tk.X, pady=(0, int(8 * dpi)))
+        tk.Label(sched_row, text="时间", font=(THEME["font"], 9), fg=THEME["ink_body"], bg=THEME["card"]).pack(side=tk.LEFT)
+        self.entry_sched_time = StyledEntry(sched_row, width=9, font=(THEME["font"], 9), padx=6, pady=4)
         self.entry_sched_time.insert(0, "18:00")
-        self.entry_sched_time.pack(side=tk.LEFT, padx=4, ipady=2)
-        tk.Label(sched_row, text="内容：", font=("Microsoft YaHei UI", 9), fg="#5A3343", bg="#FFFFFF").pack(side=tk.LEFT)
-        self.entry_sched_label = tk.Entry(sched_row, font=("Microsoft YaHei UI", 9), relief="solid", bd=1)
+        self.entry_sched_time.pack(side=tk.LEFT, padx=5)
+        tk.Label(sched_row, text="内容", font=(THEME["font"], 9), fg=THEME["ink_body"], bg=THEME["card"]).pack(side=tk.LEFT)
+        self.entry_sched_label = StyledEntry(sched_row, font=(THEME["font"], 9), padx=7, pady=4)
         self.entry_sched_label.insert(0, "准时下班")
-        self.entry_sched_label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4, ipady=2)
+        self.entry_sched_label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
         self.entry_sched_label.bind("<Return>", lambda _e: self._add_scheduled())
-        tk.Button(
+        PillButton(
             sched_row,
             text="＋ 添加",
             command=self._add_scheduled,
-            font=("Microsoft YaHei UI", 9, "bold"),
-            bg="#FFDBE8",
-            fg="#4A2535",
-            activebackground="#F9BBD1",
-            bd=0,
-            padx=int(10 * dpi),
-            pady=int(4 * dpi),
-            cursor="hand2",
+            variant="soft",
+            font_size=9,
+            bold=True,
+            padx=int(11 * dpi),
+            pady=int(5 * dpi),
+            parent_bg=THEME["card"],
         ).pack(side=tk.RIGHT)
 
-        self.sched_frame = tk.Frame(card_sched, bg="#FFFFFF")
+        self.sched_frame = tk.Frame(card_sched.body, bg=THEME["card"])
         self.sched_frame.pack(fill=tk.X)
 
         # 3. 定时喝水 / 久坐提醒卡片
-        card2 = tk.Frame(win, bg="#FFFFFF", bd=1, relief="solid", padx=pad, pady=int(12 * dpi))
-        card2.pack(fill=tk.X, padx=pad, pady=int(6 * dpi))
+        card2 = CardFrame(win, padx=int(14 * dpi), pady=int(12 * dpi))
+        card2.pack(fill=tk.X, padx=pad, pady=(0, int(8 * dpi)))
 
         tk.Label(
-            card2,
+            card2.body,
             text="💧 定时喝水 & 久坐起身循环提醒",
-            font=("Microsoft YaHei UI", 10, "bold"),
-            fg="#D95380",
-            bg="#FFFFFF",
+            font=(THEME["font"], 10, "bold"),
+            fg=THEME["ink_accent"],
+            bg=THEME["card"],
             anchor="w",
-        ).pack(fill=tk.X, pady=(0, 6))
+        ).pack(fill=tk.X, pady=(0, int(6 * dpi)))
 
         self.hydration_var = tk.IntVar(value=int(self.pet.save_data.get("hydration_minutes", 45)))
-        opt_row = tk.Frame(card2, bg="#FFFFFF")
+        opt_row = tk.Frame(card2.body, bg=THEME["card"])
         opt_row.pack(fill=tk.X)
         for mins, text in [(0, "关闭"), (30, "每 30 分钟"), (45, "每 45 分钟 (推荐)"), (60, "每 60 分钟")]:
             tk.Radiobutton(
@@ -457,28 +460,28 @@ class ReminderCenterWindow:
                 variable=self.hydration_var,
                 value=mins,
                 command=lambda m=mins: self.pet.set_hydration_interval(m),
-                font=("Microsoft YaHei UI", 9),
-                fg="#4A2535",
-                bg="#FFFFFF",
-                activebackground="#FFFFFF",
-                selectcolor="#FFE6F0",
+                font=(THEME["font"], 9),
+                fg=THEME["ink"],
+                bg=THEME["card"],
+                activebackground=THEME["card"],
+                selectcolor="#FFE4EF",
                 cursor="hand2",
-            ).pack(side=tk.LEFT, padx=(0, int(8 * dpi)))
+            ).pack(side=tk.LEFT, padx=(0, int(10 * dpi)))
 
         tk.Label(
             win,
             text="提示：所有提醒到点后，小只芋会弹出对话气泡并播放轻柔提示音",
-            font=("Microsoft YaHei UI", 8),
-            fg="#966176",
-            bg="#FFF6FA",
-        ).pack(side=tk.BOTTOM, pady=(int(4 * dpi), int(12 * dpi)), padx=pad)
+            font=(THEME["font"], 8),
+            fg=THEME["ink_muted"],
+            bg=THEME["bg"],
+        ).pack(side=tk.BOTTOM, pady=(int(2 * dpi), int(12 * dpi)), padx=pad)
 
         self.refresh()
         win.update_idletasks()
         wl, wt, wr, wb = get_work_area()
-        fit_w = min(wr - wl - 48, win.winfo_reqwidth() + int(24 * dpi))
+        fit_w = min(wr - wl - 48, max(int(480 * dpi), win.winfo_reqwidth() + int(24 * dpi)))
         fit_h = min(wb - wt - 48, win.winfo_reqheight() + int(16 * dpi))
-        win.minsize(min(fit_w, int(420 * dpi)), min(fit_h, int(300 * dpi)))
+        win.minsize(min(fit_w, int(440 * dpi)), min(fit_h, int(340 * dpi)))
         cx = wl + (wr - wl - fit_w) // 2
         cy = wt + (wb - wt - fit_h) // 2
         win.geometry(f"{fit_w}x{fit_h}+{cx}+{cy}")
@@ -530,14 +533,21 @@ class ReminderCenterWindow:
             ).pack(fill=tk.X, pady=2)
             return
         for item in items[:8]:
-            row = tk.Frame(self.sched_frame, bg="#FFF8FB", padx=6, pady=3)
+            row = tk.Frame(
+                self.sched_frame,
+                bg=THEME["inset"],
+                highlightthickness=1,
+                highlightbackground=THEME["inset_border"],
+                padx=8,
+                pady=4,
+            )
             row.pack(fill=tk.X, pady=2)
             tk.Label(
                 row,
-                text=f"⏰ {item.get('time', '')}  {item.get('label', '')}",
-                font=("Microsoft YaHei UI", 9),
-                fg="#4A2535",
-                bg="#FFF8FB",
+                text=f"⏰ {item.get('time', '')}   {item.get('label', '')}",
+                font=(THEME["font"], 9),
+                fg=THEME["ink"],
+                bg=THEME["inset"],
                 anchor="w",
             ).pack(side=tk.LEFT, fill=tk.X, expand=True)
             rid = item.get("id", "")
@@ -545,11 +555,13 @@ class ReminderCenterWindow:
                 row,
                 text="✕",
                 command=lambda r_id=rid: (self.pet.remove_scheduled_reminder(r_id), self.refresh()),
-                font=("Microsoft YaHei UI", 8),
-                bg="#FFF8FB",
-                fg="#B56884",
+                font=(THEME["font"], 8),
+                bg=THEME["inset"],
+                fg="#C2869E",
                 activebackground="#FFE2EC",
+                activeforeground=THEME["danger_fg"],
                 bd=0,
+                padx=4,
                 cursor="hand2",
             ).pack(side=tk.RIGHT)
 

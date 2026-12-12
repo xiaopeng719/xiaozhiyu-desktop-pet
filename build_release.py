@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
 一键打包「小只芋桌宠」两个免 Python 的 Windows 发行版：
-1. release_out/XiaozhiyuPet-v1.0.0-Portable-Win64.zip   （解压即用便携版）
-2. release_out/XiaozhiyuPet-v1.0.0-Setup-Win64.exe      （图形化向导安装版）
+1. release_out/XiaozhiyuPet-v2.0.0-Portable-Win64.zip   （解压即用便携版）
+2. release_out/XiaozhiyuPet-v2.0.0-Setup-Win64.exe      （图形化向导安装版）
 """
 
 import shutil
@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
-VERSION = "v1.1.0"
+VERSION = "v2.0.0"
 APP_EXE_NAME = "小只芋桌宠"
 PORTABLE_ZIP_NAME = f"XiaozhiyuPet-{VERSION}-Portable-Win64.zip"
 SETUP_EXE_NAME = f"XiaozhiyuPet-{VERSION}-Setup-Win64"
@@ -90,12 +90,13 @@ def main():
         shutil.copytree(APP_DIR / "soundboard", dst_soundboard)
 
     (portable_dir / "使用说明.txt").write_text(
-        "【小只芋 Windows 桌面宠物 · 解压即用便携版】\n\n"
+        "【小只芋 Windows 桌面宠物 v2.0.0 · 解压即用便携版】\n\n"
         "1. 直接双击「小只芋桌宠.exe」即可启动（无需安装 Python，首次启动小只芋会开着飞碟空降桌面！）。\n"
-        "2. 右键小只芋可切换三套官方造型、投喂奶茶、开启 B 站开播提醒、打开 AI 聊天与 5 大 AI 魔法。\n"
-        "3. 如需接入自定义大模型（DeepSeek / 通义千问 / Gemini / 本地 Ollama 等），右键「💬 和小只芋 AI 聊天」->「⚙️ API 设置」填入自己的 Key 即可。\n"
-        "4. 如需扩展声音按钮，打开本目录 soundboard/ 文件夹，直接新建文件夹并放进 .mp3/.wav 音频即可自动多出一个同名按钮（如 曼波/盒盒盒/唱歌/哭）！\n"
-        "5. 好感度存档、便签、提醒、AI 配置与微博登录状态默认安全保存在 %APPDATA%\\XiaozhiyuPet 目录下，后续覆盖更新、卸载重装或换新文件夹解压新版都不会清零好感度！\n",
+        "2. 2.0 全新画风大升级：内置 3 套统一二次元画风造型（天使猫猫 / 亚文化猫耳帽棒球棍 / 冷酷枪女）与 12 套 24 FPS 丝滑透明动图（待机 / 走路 / 拿手柄打游戏 / 各造型专属招牌动作）。\n"
+        "3. 右键「🎲 休闲小游戏」可游玩【扫雷（初/中/高级，支持左右键同按快速排雷）】与【五子棋（15×15 人机对弈）】，输赢都会触发小只芋全三套造型的专属欢呼 / 委屈嘟嘴表情！\n"
+        "4. 单击小只芋摸头听曼波，双击弹出空白聊天气泡与自定义大模型 AI 对话（右键「✨ AI 魔法」可打开完整聊天窗与 API 设置）。\n"
+        "5. 如需扩展声音按钮，打开本目录 soundboard/ 文件夹，直接新建子文件夹并放入 .mp3/.wav 音频即可自动多出一个同名按钮！\n"
+        "6. 好感度存档、便签、提醒、游戏纪录、AI 配置与微博登录状态默认安全保存在 %APPDATA%\\XiaozhiyuPet 目录下，后续覆盖更新或重装均不会清零好感度！\n",
         encoding="utf-8",
     )
 

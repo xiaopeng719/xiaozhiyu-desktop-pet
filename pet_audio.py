@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from pet_system import get_work_area
+from pet_ui import THEME, CardFrame, PillButton, apply_window_theme, get_dpi, make_header_card
 
 winmm = ctypes.windll.winmm
 _mci_send = winmm.mciSendStringW
@@ -278,106 +279,94 @@ class SoundboardWindow:
         win = tk.Toplevel(self.pet.root)
         self.win = win
         win.title("🎵 小只芋声音按钮板")
-        win.configure(bg="#FFF6FA")
+        apply_window_theme(win, icon_path=self.pet.app_dir / "assets" / "app_icon.ico", topmost=True)
         win.resizable(True, True)
-        win.attributes("-topmost", True)
 
-        dpi = max(1.0, win.winfo_fpixels("1i") / 96.0)
+        dpi = get_dpi(win)
         self._dpi = dpi
-        pad = int(14 * dpi)
+        pad = int(16 * dpi)
 
-        # 顶部粉嫩说明卡片
-        top = tk.Frame(win, bg="#FFE6F0", padx=pad, pady=int(10 * dpi))
-        top.pack(fill=tk.X, padx=pad, pady=(pad, int(8 * dpi)))
-        tk.Label(
-            top,
-            text="🎵 小只芋声音按钮板（可扩展）",
-            font=("Microsoft YaHei UI", 11, "bold"),
-            fg="#4A2535",
-            bg="#FFE6F0",
-            anchor="w",
-        ).pack(fill=tk.X)
-        tk.Label(
-            top,
-            text="点击按钮随机播放文件夹内音频 · 在声音文件夹中新建子文件夹即可自动多出一个同名按钮！",
-            font=("Microsoft YaHei UI", 8),
-            fg="#7A495D",
-            bg="#FFE6F0",
-            anchor="w",
-            justify=tk.LEFT,
-            wraplength=int(420 * dpi),
-        ).pack(fill=tk.X, pady=(3, 0))
+        # 顶部柔樱标题卡
+        top = make_header_card(
+            win,
+            title="🎵 小只芋声音按钮板",
+            subtitle="点击按钮随机播放文件夹内音频 · 在声音文件夹中新建子文件夹即可自动扩展同名按钮",
+            dpi=dpi,
+        )
+        top.pack(fill=tk.X, padx=pad, pady=(pad, int(10 * dpi)))
 
-        # 动态按钮网格卡片
-        card = tk.Frame(win, bg="#FFFFFF", bd=1, relief="solid", padx=pad, pady=int(12 * dpi))
-        card.pack(fill=tk.BOTH, expand=True, padx=pad, pady=(0, int(8 * dpi)))
+        # 动态按钮网格柔影卡片
+        card = CardFrame(win, padx=int(14 * dpi), pady=int(14 * dpi))
+        card.pack(fill=tk.BOTH, expand=True, padx=pad, pady=(0, int(10 * dpi)))
 
-        self.grid_frame = tk.Frame(card, bg="#FFFFFF")
+        self.grid_frame = tk.Frame(card.body, bg=THEME["card"])
         self.grid_frame.pack(fill=tk.BOTH, expand=True)
 
+        status_strip = tk.Frame(
+            card.body,
+            bg=THEME["inset"],
+            highlightthickness=1,
+            highlightbackground=THEME["inset_border"],
+            padx=int(10 * dpi),
+            pady=int(6 * dpi),
+        )
+        status_strip.pack(fill=tk.X, pady=(int(12 * dpi), 0))
         self.lbl_playing = tk.Label(
-            card,
-            text="准备就绪：点击上方任意按钮随机播放~",
-            font=("Microsoft YaHei UI", 8),
-            fg="#8A5A6D",
-            bg="#FFFFFF",
+            status_strip,
+            text="准备就绪：点击上方任意声音按钮随机播放~",
+            font=(THEME["font"], 8),
+            fg=THEME["ink_muted"],
+            bg=THEME["inset"],
             anchor="w",
         )
-        self.lbl_playing.pack(fill=tk.X, pady=(int(10 * dpi), 0))
+        self.lbl_playing.pack(fill=tk.X)
 
         # 底部操作栏
-        bar = tk.Frame(win, bg="#FFF6FA")
+        bar = tk.Frame(win, bg=THEME["bg"])
         bar.pack(fill=tk.X, padx=pad, pady=(0, pad))
 
-        tk.Button(
+        PillButton(
             bar,
             text="⏹ 停止播放",
             command=self._on_stop,
-            font=("Microsoft YaHei UI", 9, "bold"),
-            bg="#FFE4EE",
-            fg="#B83B68",
-            activebackground="#F9BBD1",
-            bd=0,
-            padx=int(10 * dpi),
+            variant="danger",
+            font_size=9,
+            bold=True,
+            padx=int(12 * dpi),
             pady=int(6 * dpi),
-            cursor="hand2",
+            parent_bg=THEME["bg"],
         ).pack(side=tk.LEFT)
 
-        tk.Button(
+        PillButton(
             bar,
-            text="🔄 刷新按钮",
+            text="🔄 刷新",
             command=self.refresh,
-            font=("Microsoft YaHei UI", 9),
-            bg="#FFDBE8",
-            fg="#4A2535",
-            activebackground="#F9BBD1",
-            bd=0,
-            padx=int(10 * dpi),
+            variant="ghost",
+            font_size=9,
+            bold=False,
+            padx=int(12 * dpi),
             pady=int(6 * dpi),
-            cursor="hand2",
+            parent_bg=THEME["bg"],
         ).pack(side=tk.LEFT, padx=(int(8 * dpi), 0))
 
-        tk.Button(
+        PillButton(
             bar,
             text="📂 打开声音文件夹 (+新建按钮)",
             command=self._open_folder,
-            font=("Microsoft YaHei UI", 9, "bold"),
-            bg="#F26D94",
-            fg="#FFFFFF",
-            activebackground="#D95380",
-            activeforeground="#FFFFFF",
-            bd=0,
-            padx=int(12 * dpi),
+            variant="primary",
+            font_size=9,
+            bold=True,
+            padx=int(14 * dpi),
             pady=int(6 * dpi),
-            cursor="hand2",
+            parent_bg=THEME["bg"],
         ).pack(side=tk.RIGHT)
 
         self.refresh()
         win.update_idletasks()
         wl, wt, wr, wb = get_work_area()
-        fit_w = min(wr - wl - 48, max(int(440 * dpi), win.winfo_reqwidth() + int(24 * dpi)))
-        fit_h = min(wb - wt - 48, max(int(280 * dpi), win.winfo_reqheight() + int(16 * dpi)))
-        win.minsize(int(380 * dpi), int(240 * dpi))
+        fit_w = min(wr - wl - 48, max(int(470 * dpi), win.winfo_reqwidth() + int(24 * dpi)))
+        fit_h = min(wb - wt - 48, max(int(300 * dpi), win.winfo_reqheight() + int(16 * dpi)))
+        win.minsize(int(400 * dpi), int(260 * dpi))
         cx = wl + (wr - wl - fit_w) // 2
         cy = wt + (wb - wt - fit_h) // 2
         win.geometry(f"{fit_w}x{fit_h}+{cx}+{cy}")
@@ -431,18 +420,16 @@ class SoundboardWindow:
 
         for idx, (name, cnt) in enumerate(buttons):
             r, c = divmod(idx, cols)
-            label_txt = f"🔊 {name} ({cnt})" if cnt > 0 else f"📁 {name} (空)"
-            tk.Button(
+            label_txt = f"🔊 {name}  ({cnt})" if cnt > 0 else f"📁 {name}  (空)"
+            PillButton(
                 self.grid_frame,
                 text=label_txt,
                 command=lambda fn=name: self._on_click_button(fn),
-                font=("Microsoft YaHei UI", 10, "bold"),
-                bg="#FFDBE8" if cnt > 0 else "#F5EDF0",
-                fg="#4A2535" if cnt > 0 else "#9A6B7E",
-                activebackground="#F9BBD1",
-                activeforeground="#4A2535",
-                bd=0,
+                variant="soft" if cnt > 0 else "ghost",
+                font_size=10,
+                bold=(cnt > 0),
                 padx=int(12 * dpi),
                 pady=int(10 * dpi),
-                cursor="hand2",
+                radius=11,
+                parent_bg=THEME["card"],
             ).grid(row=r, column=c, sticky="ew", padx=5, pady=5)
