@@ -133,8 +133,8 @@ TRANSPARENT_RGB = (1, 2, 3)
 
 # 基础窗口画布尺寸
 BASE_SPRITE_SIZE = 190
-CANVAS_PAD_X = 36
-CANVAS_PAD_TOP = 48
+CANVAS_PAD_X = 48
+CANVAS_PAD_TOP = 56
 CANVAS_PAD_BOTTOM = 14
 
 
@@ -741,6 +741,8 @@ class ProfileWindow:
             ("👗 切换造型", "ghost", lambda: (self.pet.toggle_form(), self.refresh())),
             ("😴 哄她打瞌睡", "ghost", lambda: (self.pet.start_sleep(), self.refresh())),
             ("🐾 桌面散步开关", "ghost", lambda: (self.pet.toggle_walk(), self.refresh())),
+            ("⬅️ 向左散步", "soft", lambda: (self.pet.start_walk("left"), self.refresh())),
+            ("➡️ 向右散步", "soft", lambda: (self.pet.start_walk("right"), self.refresh())),
         ]
         self.btn_exclusive = None
         for idx, (label, variant, cmd) in enumerate(actions):
@@ -1462,11 +1464,16 @@ class XiaozhiyuPet:
             base = base.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
 
         sz = self.sprite_px
-        frame_canvas = Image.new("RGBA", (sz + 32, sz + 32), (0, 0, 0, 0))
-        cw, ch = frame_canvas.size
-        img = base.resize((sz, sz), Image.Resampling.LANCZOS)
-        px = (cw - sz) // 2
-        py = ch - 12 - sz
+        scale_ratio = sz / 320.0
+        tw = max(1, int(round(base.width * scale_ratio)))
+        th = max(1, int(round(base.height * scale_ratio)))
+        cw = max(sz + 32, tw + 16)
+        ch = max(sz + 32, th + 16)
+        frame_canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        img = base.resize((tw, th), Image.Resampling.LANCZOS)
+        px = (cw - tw) // 2
+        # 保持与 320x320 待机动图完全一致的脚底基准线，避免切到专属动作时人物缩放或跳位
+        py = max(0, min(ch - th, ch // 2 + sz // 2 + 4 - th))
         frame_canvas.alpha_composite(img, (px, py))
 
         photo = rgba_to_colorkey_photo(frame_canvas)
@@ -2135,7 +2142,7 @@ class XiaozhiyuPet:
             return
 
         self.state = "milktea"
-        self.state_until = time.time() + 16.0
+        self.state_until = time.time() + 12.0
         self.bounce_ticks = 6
         self.save_data["daily_milktea"] += 1
         self.save_data["milktea_count"] += 1
@@ -2149,14 +2156,14 @@ class XiaozhiyuPet:
 
     def start_reading(self):
         self.state = "reading"
-        self.state_until = time.time() + 45.0
+        self.state_until = time.time() + 12.0
         self.say(random.choice(READING_QUOTES), duration_ms=5000)
         self.spawn_particles(["🍅", "📖", "✦"], "#E85D75", count=5)
 
     def start_gaming(self):
         self.state = "gaming"
         self.live2d_tick = 0
-        self.state_until = time.time() + 45.0
+        self.state_until = time.time() + 12.0
         self.bounce_ticks = 4
         self.say(random.choice(GAMING_QUOTES), duration_ms=5200)
         self.spawn_particles(["🎮", "★", "✦", "⚡"], "#FF7AA2", count=6)
@@ -2168,14 +2175,14 @@ class XiaozhiyuPet:
         meta = EXCLUSIVE_ACTION_INFO.get(form, EXCLUSIVE_ACTION_INFO["angel"])
         self.state = "exclusive"
         self.live2d_tick = 0
-        self.state_until = time.time() + 12.0
-        self.bounce_ticks = 4
+        self.state_until = time.time() + 4.0
+        self.bounce_ticks = 0 if f"exclusive_{form}" in self.live2d_sequences else 4
         self.say(random.choice(meta["quotes"]), duration_ms=5200)
         self.spawn_particles(meta["particles"], meta["color"], count=8)
 
     def start_sleep(self):
         self.state = "sleepy"
-        self.state_until = time.time() + 40.0
+        self.state_until = time.time() + 12.0
         self.say(random.choice(SLEEP_QUOTES), duration_ms=4800)
 
     def on_game_result(self, game: str, outcome: str, detail: str = ""):
@@ -2197,7 +2204,7 @@ class XiaozhiyuPet:
         if game == "minesweeper":
             if outcome == "win":
                 self.state = "win"
-                self.state_until = time.time() + 14.0
+                self.state_until = time.time() + 12.0
                 self.bounce_ticks = 6
                 suffix = f"（{detail}）" if detail else ""
                 self.say(f"{random.choice(MINESWEEPER_WIN_QUOTES)}{suffix}{aff_note}", duration_ms=6500)
@@ -2213,14 +2220,14 @@ class XiaozhiyuPet:
             if outcome == "user_win":
                 # 芋友赢棋 → 小只芋输棋，切换委屈不服气表情
                 self.state = "lose"
-                self.state_until = time.time() + 14.0
+                self.state_until = time.time() + 12.0
                 self.bounce_ticks = 4
                 self.say(f"{random.choice(GOMOKU_USER_WIN_QUOTES)}{aff_note}", duration_ms=6500)
                 self.spawn_particles(["💦", "😣", "💫"], "#8DA6D9", count=8)
             elif outcome == "pet_win":
                 # 小只芋赢棋 → 切换得意星星眼欢呼表情
                 self.state = "win"
-                self.state_until = time.time() + 14.0
+                self.state_until = time.time() + 12.0
                 self.bounce_ticks = 6
                 self.say(random.choice(GOMOKU_PET_WIN_QUOTES), duration_ms=6500)
                 self.spawn_particles(["✨", "★", "🎉", "♥"], "#FF6B9D", count=10)
@@ -2270,7 +2277,7 @@ class XiaozhiyuPet:
         if self.walk_enabled:
             self.state = "walk"
             self.live2d_tick = 0
-            self.state_until = time.time() + random.uniform(9.0, 14.0)
+            self.state_until = time.time() + 12.0
             self.vx = random.choice([-1.35, 1.35]) * self.scale
             self._trigger_turn(self.vx < 0)
             self.say("出发巡逻桌面啦！哒哒哒~", duration_ms=3000)
@@ -2280,6 +2287,15 @@ class XiaozhiyuPet:
                 self.live2d_tick = 0
                 self._trigger_turn(False)
             self.say("好嘞，那我就在这里乖乖待着陪你~", duration_ms=3000)
+
+    def start_walk(self, direction: str = "right"):
+        go_left = (direction == "left")
+        self.state = "walk"
+        self.live2d_tick = 0
+        self.state_until = time.time() + 12.0
+        self.vx = (-1.35 if go_left else 1.35) * self.scale
+        self._trigger_turn(go_left)
+        self.say("向左散步去咯！哒哒哒~" if go_left else "向右散步去咯！哒哒哒~", duration_ms=2600)
 
     def set_scale(self, new_scale: float):
         wl, wt, wr, wb = get_work_area()
@@ -2623,6 +2639,8 @@ class XiaozhiyuPet:
         act_menu.add_command(label="🎮 拿手柄打游戏", command=self.start_gaming)
         act_menu.add_command(label="📱 递上番茄小说 (人形扫描仪)", command=self.start_reading)
         act_menu.add_command(label="💕 摸摸头", command=self.do_headpat)
+        act_menu.add_command(label="⬅️ 向左散步", command=lambda: self.start_walk("left"))
+        act_menu.add_command(label="➡️ 向右散步", command=lambda: self.start_walk("right"))
         act_menu.add_command(label="⏸ 暂停桌面散步" if self.walk_enabled else "🚶 开始桌面散步", command=self.toggle_walk)
         act_menu.add_command(label="😴 哄她打瞌睡 (迟到大王)", command=self.start_sleep)
         act_menu.add_separator()
@@ -2962,20 +2980,21 @@ class XiaozhiyuPet:
                 self._trigger_turn(new_facing)
             else:
                 self.facing_left = new_facing
-            # 丝滑散步：约 2.5~4.5 轮完整 3 秒循环，既自然又不过度满屏乱跑
-            self.state_until = now + random.uniform(7.5, 13.5)
+            # 丝滑散步：统一 12 秒后停下回到待机
+            self.state_until = now + 12.0
         elif picked == "gaming":
             if prev_state == "walk":
                 self._trigger_turn(False)
-            # 拿手柄打游戏：沉浸式长停留（28~50 秒）
-            self.state_until = now + random.uniform(28.0, 50.0)
+            # 拿手柄打游戏：统一 12 秒后停下回到待机
+            self.state_until = now + 12.0
             if chatter_on and not self.bubble.visible and random.random() < 0.45:
                 self.say(random.choice(GAMING_QUOTES), duration_ms=4600)
         elif picked == "exclusive":
             if prev_state == "walk":
                 self._trigger_turn(False)
-            # 造型专属招牌动作：精炼高光时刻（6~10 秒，约 3~5 轮 2 秒动作）
-            self.state_until = now + random.uniform(6.0, 10.0)
+            # 造型专属招牌动作：精确播放完整 1 轮后自动回到待机
+            self.live2d_tick = 0
+            self.state_until = now + 4.0
             if chatter_on and not self.bubble.visible and random.random() < 0.55:
                 cur_form = self.save_data.get("form", "angel")
                 meta = EXCLUSIVE_ACTION_INFO.get(cur_form, EXCLUSIVE_ACTION_INFO["angel"])
@@ -2983,17 +3002,15 @@ class XiaozhiyuPet:
         elif picked == "reading":
             if prev_state == "walk":
                 self._trigger_turn(False)
-            # 看番茄小说：沉浸式长停留（26~46 秒；专注模式下更久 35~58 秒）
-            dur = random.uniform(35.0, 58.0) if self.pomodoro_remaining > 0 else random.uniform(26.0, 46.0)
-            self.state_until = now + dur
+            # 看番茄小说：统一 12 秒后停下回到待机
+            self.state_until = now + 12.0
             if chatter_on and not self.bubble.visible and random.random() < 0.4:
                 self.say(random.choice(READING_QUOTES), duration_ms=4400)
         elif picked == "sleepy":
             if prev_state == "walk":
                 self._trigger_turn(False)
-            # 抱猫猫玩偶打盹：舒缓小憩（白天 22~36 秒，深夜/清晨 30~50 秒）
-            dur = random.uniform(30.0, 50.0) if (is_late_night or is_morning) else random.uniform(22.0, 36.0)
-            self.state_until = now + dur
+            # 抱猫猫玩偶打盹：统一 12 秒后停下回到待机
+            self.state_until = now + 12.0
             if chatter_on and not self.bubble.visible and random.random() < 0.35:
                 self.say(random.choice(SLEEP_QUOTES), duration_ms=4400)
         else:
@@ -3124,7 +3141,10 @@ class XiaozhiyuPet:
                     self.spawn_footstep_dust()
                 self._apply_geometry()
             if now >= self.state_until and self.turn_ticks <= 0:
-                self._choose_next_ai_state()
+                self.state = "idle"
+                self.live2d_tick = 0
+                self._trigger_turn(False)
+                self.state_until = now + random.uniform(14.0, 24.0)
 
         elif not self.dragging and self.state in ("idle", "milktea", "reading", "sleepy", "gaming", "exclusive", "win", "lose"):
             if self.state == "sleepy" and self.anim_tick % 30 == 0:
@@ -3139,13 +3159,29 @@ class XiaozhiyuPet:
                 self.spawn_particles(["♡", "✦"], "#FF7AA2", count=1)
             elif self.state == "gaming" and self.anim_tick % 18 == 0:
                 self.spawn_particles(["✦", "★", "⚡"], "#FF7AA2", count=1)
-            elif self.state == "exclusive" and self.anim_tick % 14 == 0:
-                cur_form = self.save_data.get("form", "angel")
-                meta = EXCLUSIVE_ACTION_INFO.get(cur_form, EXCLUSIVE_ACTION_INFO["angel"])
-                self.spawn_particles(meta["ambient_particles"], meta["color"], count=1)
+            elif self.state == "exclusive":
+                if self.anim_tick % 14 == 0:
+                    cur_form = self.save_data.get("form", "angel")
+                    meta = EXCLUSIVE_ACTION_INFO.get(cur_form, EXCLUSIVE_ACTION_INFO["angel"])
+                    self.spawn_particles(meta["ambient_particles"], meta["color"], count=1)
+                ex_l2d_key = self._get_live2d_key()
+                if ex_l2d_key is not None:
+                    # 播放完完整 1 轮（72 帧）后自动切回待机，避免循环播放或中途截断
+                    if self.live2d_tick >= len(self.live2d_sequences[ex_l2d_key]):
+                        self.state = "idle"
+                        self.live2d_tick = 0
+                        self.state_until = now + random.uniform(14.0, 24.0)
+                elif now >= self.state_until:
+                    self.state = "idle"
+                    self.live2d_tick = 0
+                    self.state_until = now + random.uniform(14.0, 24.0)
 
-            if now >= self.state_until:
+            if self.state == "idle" and now >= self.state_until:
                 self._choose_next_ai_state()
+            elif self.state != "exclusive" and now >= self.state_until:
+                self.state = "idle"
+                self.live2d_tick = 0
+                self.state_until = now + random.uniform(14.0, 24.0)
 
         sprite_name = self._get_sprite_key()
         l2d_key = self._get_live2d_key()
