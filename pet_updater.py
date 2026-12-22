@@ -185,14 +185,21 @@ class PetUpdater:
 
         dpi = get_dpi(self.root)
         win = tk.Toplevel(self.root)
+        win.withdraw()
         self._win = win
         win.title("小只芋桌宠 · 检查更新")
-        apply_window_theme(win)
-        win.attributes("-topmost", True)
+        icon_path = self.app_dir / "assets" / "app_icon.ico"
+        apply_window_theme(win, icon_path=icon_path if icon_path.exists() else None, topmost=True)
         win.resizable(False, False)
 
         pad = int(14 * dpi)
-        card = CardFrame(win, bg=THEME["card"], border=THEME["border"], radius=14)
+        card = CardFrame(
+            win,
+            bg=THEME["card"],
+            border=THEME["card_border"],
+            padx=int(14 * dpi),
+            pady=int(12 * dpi),
+        )
         card.pack(fill=tk.BOTH, expand=True, padx=pad, pady=pad)
 
         remote_ver = str(manifest.get("version", APP_VERSION)) if manifest else "未知"
@@ -212,7 +219,7 @@ class PetUpdater:
             card.body,
             text=head_txt,
             font=(THEME["font"], 12, "bold"),
-            fg=THEME["pink_deep"] if has_update else THEME["ink"],
+            fg=THEME["accent"] if has_update else THEME["ink"],
             bg=THEME["card"],
             anchor="w",
         ).pack(fill=tk.X)
@@ -261,12 +268,12 @@ class PetUpdater:
             url_row,
             textvariable=url_var,
             font=("Consolas", 9),
-            bg=THEME["bg"],
+            bg=THEME["input_bg"],
             fg=THEME["ink"],
             relief="flat",
             highlightthickness=1,
-            highlightbackground=THEME["border"],
-            highlightcolor=THEME["pink_deep"],
+            highlightbackground=THEME["input_border"],
+            highlightcolor=THEME["input_focus"],
         )
         url_entry.pack(fill=tk.X, ipady=int(4 * dpi), pady=(int(3 * dpi), 0))
 
@@ -283,9 +290,9 @@ class PetUpdater:
         ).pack(anchor="w", pady=(0, int(8 * dpi)))
 
         # Progress bar & status
-        prog_bar = PillProgressBar(card.body, height=int(12 * dpi), parent_bg=THEME["card"])
+        prog_bar = PillProgressBar(card.body, height=int(12 * dpi), bg=THEME["card"])
         prog_bar.pack(fill=tk.X, pady=(int(2 * dpi), int(4 * dpi)))
-        prog_bar.set_progress(0.0)
+        prog_bar.set_ratio(0.0)
 
         status_var = tk.StringVar(
             value="点击下方按钮将自动下载最新版便携包、解压覆盖安装并重启。" if has_update else "可修改上方地址后点击「重新检查」。"
@@ -368,6 +375,8 @@ class PetUpdater:
         h = win.winfo_reqheight() + int(12 * dpi)
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
         win.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
+        win.deiconify()
+        win.lift()
 
     def _start_download_and_install(
         self,
@@ -389,7 +398,7 @@ class PetUpdater:
         def set_ui(pct: float, msg: str):
             def _u():
                 if tk.Toplevel.winfo_exists(win):
-                    prog_bar.set_progress(max(0.0, min(1.0, pct)))
+                    prog_bar.set_ratio(max(0.0, min(1.0, pct)))
                     status_var.set(msg)
             self.dispatch(_u)
 
