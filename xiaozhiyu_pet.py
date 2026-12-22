@@ -83,6 +83,7 @@ from pet_dialogue import (
     get_title_info,
 )
 from pet_notes import ReminderCenterWindow, StickyNotesWindow
+from pet_updater import APP_VERSION, UPDATE_POLL_INTERVAL_MS, PetUpdater
 from pet_system import (
     TrayController,
     enable_dpi_awareness,
@@ -861,6 +862,21 @@ class ProfileWindow:
                 parent_bg=THEME["card"],
             ).grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 0 else 3, 0 if idx == 2 else 3))
 
+        update_row = tk.Frame(tools_card.body, bg=THEME["card"])
+        update_row.pack(fill=tk.X, pady=(int(7 * dpi), 0))
+        PillButton(
+            update_row,
+            text=f"🔄 检查更新 (当前 v{APP_VERSION})",
+            command=self.pet.manual_check_update,
+            variant="soft",
+            font_size=9,
+            bold=True,
+            padx=int(8 * dpi),
+            pady=int(6 * dpi),
+            radius=9,
+            parent_bg=THEME["card"],
+        ).pack(fill=tk.X)
+
         tk.Label(
             win,
             text="单击摸摸头听曼波 · 双击弹出空白聊天气泡和 AI 对话",
@@ -1117,6 +1133,15 @@ class XiaozhiyuPet:
         self.weibo_settings = WeiboSettingsDialog(self)
 
         # 系统托盘图标
+        self.updater = PetUpdater(
+            root=self.root,
+            app_dir=self.app_dir,
+            data_dir=DATA_DIR,
+            dispatch=self._dispatch_ui,
+            say=self.say,
+            on_quit_for_update=lambda: self.quit_app(immediate=True),
+        )
+
         self.tray: Optional[TrayController] = None
         if enable_tray:
             self.tray = TrayController(
@@ -1163,6 +1188,17 @@ class XiaozhiyuPet:
             self.root.after(3000, self._live_poll_loop)
             self.root.after(10_000, self._weibo_startup_sync)
             self.root.after(WEIBO_POLL_INTERVAL_MS, self._weibo_poll_loop)
+            self.root.after(12_000, lambda: self.updater.check_async(manual=False))
+            self.root.after(UPDATE_POLL_INTERVAL_MS, self._update_poll_loop)
+
+    def manual_check_update(self):
+        self.updater.check_async(manual=True)
+
+    def _update_poll_loop(self):
+        if self.exiting:
+            return
+        self.updater.check_async(manual=False)
+        self.root.after(UPDATE_POLL_INTERVAL_MS, self._update_poll_loop)
 
     def _dispatch_ui(self, fn: Callable):
         self._ui_queue.put(fn)
@@ -2766,6 +2802,7 @@ class XiaozhiyuPet:
         pref_menu.add_checkbutton(label="🚀 开机自动启动", variable=auto_var, command=self.toggle_autostart)
 
         menu.add_cascade(label="⚙️ 偏好设置", menu=pref_menu)
+        menu.add_command(label=f"🔄 检查更新 (v{APP_VERSION})", command=self.manual_check_update)
         menu.add_separator()
         menu.add_command(label="👋 让小只芋先回家 (退出)", command=self.quit_app)
 

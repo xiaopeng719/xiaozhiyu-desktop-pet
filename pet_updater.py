@@ -1,0 +1,487 @@
+# -*- coding: utf-8 -*-
+"""
+小只芋 Windows 桌面宠物自动检查更新与解压覆盖安装模块：
+- 定期（默认每 6 小时 + 启动 12 秒后）与手动检查网页端 /downloads/version.json 版本号
+- 发现新版本后弹窗提示，支持一键下载最新 Portable.zip、校验 SHA-256、自动解压覆盖当前安装目录并重启
+- 所有用户存档位于 %APPDATA%\\XiaozhiyuPet，覆盖安装不会丢失好感度与配置
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import tkinter as tk
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Callable, Dict, Optional, Tuple
+
+from pet_ui import THEME, CardFrame, PillButton, PillProgressBar, apply_window_theme, get_dpi
+
+APP_VERSION = "2.0.0"
+DEFAULT_UPDATE_URL = "https://xzy.loc.cc/downloads/version.json"
+UPDATE_POLL_INTERVAL_MS = 6 * 60 * 60 * 1000  # 每 6 小时定期检查一次
+
+
+def parse_version(ver: str) -> Tuple[int, ...]:
+    nums = re.findall(r"\d+", str(ver or ""))
+    if not nums:
+        return (0,)
+    return tuple(int(x) for x in nums)
+
+
+def is_newer_version(remote_ver: str, local_ver: str = APP_VERSION) -> bool:
+    r = parse_version(remote_ver)
+    l = parse_version(local_ver)
+    max_len = max(len(r), len(l))
+    r_pad = r + (0,) * (max_len - len(r))
+    l_pad = l + (0,) * (max_len - len(l))
+    return r_pad > l_pad
+
+
+def format_size(size_bytes: int) -> str:
+    if not size_bytes or size_bytes <= 0:
+        return "未知大小"
+    mb = size_bytes / (1024 * 1024)
+    if mb >= 1:
+        return f"{mb:.1f} MB"
+    return f"{size_bytes / 1024:.0f} KB"
+
+
+class PetUpdater:
+    def __init__(
+        self,
+        root: tk.Tk,
+        app_dir: Path,
+        data_dir: Path,
+        dispatch: Callable[[Callable], None],
+        say: Callable[[str, int], None],
+        on_quit_for_update: Callable[[], None],
+    ):
+        self.root = root
+        self.app_dir = Path(app_dir).resolve()
+        self.data_dir = Path(data_dir).resolve()
+        self.dispatch = dispatch
+        self.say = say
+        self.on_quit_for_update = on_quit_for_update
+
+        self.config_path = self.data_dir / "pet_update_config.json"
+        self.config = self._load_config()
+        self._checking = False
+        self._downloading = False
+        self._win: Optional[tk.Toplevel] = None
+        self._last_notified_version: str = ""
+
+    def _load_config(self) -> Dict:
+        default = {
+            "update_url": DEFAULT_UPDATE_URL,
+            "auto_check": True,
+        }
+        if self.config_path.exists():
+            try:
+                loaded = json.loads(self.config_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    old_url = str(loaded.get("update_url") or "").strip()
+                    if old_url in (
+                        "",
+                        "http://localhost:8765/downloads/version.json",
+                        "http://127.0.0.1:8765/downloads/version.json",
+                    ):
+                        loaded["update_url"] = DEFAULT_UPDATE_URL
+                    default.update(loaded)
+            except Exception:
+                pass
+        return default
+
+    def save_config(self):
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            self.config_path.write_text(
+                json.dumps(self.config, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    @property
+    def update_url(self) -> str:
+        return str(self.config.get("update_url") or DEFAULT_UPDATE_URL).strip()
+
+    def fetch_manifest(self, url: Optional[str] = None) -> Dict:
+        target = (url or self.update_url).strip()
+        req = urllib.request.Request(
+            target,
+            headers={
+                "User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) XiaozhiyuPet/{APP_VERSION}",
+                "Cache-Control": "no-cache",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            raw = resp.read().decode("utf-8")
+        data = json.loads(raw)
+        if not isinstance(data, dict) or not data.get("version"):
+            raise ValueError("版本清单格式无效（缺少 version 字段）")
+        return data
+
+    def check_async(self, manual: bool = False):
+        if self._checking or self._downloading:
+            if manual:
+                self.say("正在检查或下载更新中，请稍等一下哦～", 3000)
+            return
+        if not manual and not self.config.get("auto_check", True):
+            return
+
+        self._checking = True
+        if manual:
+            self.say("正在连接网页检查最新版本… 🔄", 3500)
+
+        def worker():
+            try:
+                manifest = self.fetch_manifest()
+                remote_ver = str(manifest.get("version", "")).strip()
+                has_update = is_newer_version(remote_ver, APP_VERSION)
+
+                def on_done():
+                    self._checking = False
+                    if has_update:
+                        if manual or remote_ver != self._last_notified_version:
+                            self._last_notified_version = remote_ver
+                            self.say(f"发现新版本 v{remote_ver}！快来看看要不要更新吧 ✨", 5500)
+                            self.show_update_dialog(manifest, has_update=True)
+                    elif manual:
+                        self.say(f"当前已是最新版本 v{APP_VERSION} 啦 ✨", 4200)
+                        self.show_update_dialog(manifest, has_update=False)
+
+                self.dispatch(on_done)
+            except Exception as exc:
+                err_msg = str(exc)
+
+                def on_err():
+                    self._checking = False
+                    if manual:
+                        self.say("检查更新失败，请确认网页服务已开启或检查更新地址～", 4500)
+                        self.show_update_dialog(None, has_update=False, error_msg=err_msg)
+
+                self.dispatch(on_err)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def show_update_dialog(
+        self,
+        manifest: Optional[Dict],
+        has_update: bool = False,
+        error_msg: str = "",
+    ):
+        if self._win and tk.Toplevel.winfo_exists(self._win):
+            self._win.destroy()
+
+        dpi = get_dpi(self.root)
+        win = tk.Toplevel(self.root)
+        self._win = win
+        win.title("小只芋桌宠 · 检查更新")
+        apply_window_theme(win)
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+
+        pad = int(14 * dpi)
+        card = CardFrame(win, bg=THEME["card"], border=THEME["border"], radius=14)
+        card.pack(fill=tk.BOTH, expand=True, padx=pad, pady=pad)
+
+        remote_ver = str(manifest.get("version", APP_VERSION)) if manifest else "未知"
+        release_date = str(manifest.get("releaseDate", "")) if manifest else ""
+
+        if error_msg:
+            head_txt = "⚠️ 无法连接更新服务器"
+            sub_txt = f"当前版本：v{APP_VERSION} · 错误：{error_msg}"
+        elif has_update:
+            head_txt = f"🎉 发现新版本 v{remote_ver}！"
+            sub_txt = f"当前版本：v{APP_VERSION}  →  最新版：v{remote_ver}" + (f"（{release_date}）" if release_date else "")
+        else:
+            head_txt = f"✨ 当前已是最新版本 v{APP_VERSION}"
+            sub_txt = f"网页端最新：v{remote_ver}" + (f"（{release_date}）" if release_date else "")
+
+        tk.Label(
+            card.body,
+            text=head_txt,
+            font=(THEME["font"], 12, "bold"),
+            fg=THEME["pink_deep"] if has_update else THEME["ink"],
+            bg=THEME["card"],
+            anchor="w",
+        ).pack(fill=tk.X)
+
+        tk.Label(
+            card.body,
+            text=sub_txt,
+            font=(THEME["font"], 9),
+            fg=THEME["ink_muted"],
+            bg=THEME["card"],
+            anchor="w",
+            wraplength=int(410 * dpi),
+            justify="left",
+        ).pack(fill=tk.X, pady=(int(4 * dpi), int(10 * dpi)))
+
+        # Notes
+        notes = (manifest or {}).get("notes") or []
+        if notes:
+            notes_text = "\n".join(f"• {line}" for line in notes[:6])
+            tk.Label(
+                card.body,
+                text=notes_text,
+                font=(THEME["font"], 9),
+                fg=THEME["ink"],
+                bg=THEME["bg"],
+                justify="left",
+                anchor="w",
+                padx=int(10 * dpi),
+                pady=int(8 * dpi),
+                wraplength=int(390 * dpi),
+            ).pack(fill=tk.X, pady=(0, int(10 * dpi)))
+
+        # Update source URL setting
+        url_row = tk.Frame(card.body, bg=THEME["card"])
+        url_row.pack(fill=tk.X, pady=(0, int(8 * dpi)))
+        tk.Label(
+            url_row,
+            text="更新清单地址：",
+            font=(THEME["font"], 8, "bold"),
+            fg=THEME["ink_muted"],
+            bg=THEME["card"],
+        ).pack(anchor="w")
+
+        url_var = tk.StringVar(value=self.update_url)
+        url_entry = tk.Entry(
+            url_row,
+            textvariable=url_var,
+            font=("Consolas", 9),
+            bg=THEME["bg"],
+            fg=THEME["ink"],
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=THEME["border"],
+            highlightcolor=THEME["pink_deep"],
+        )
+        url_entry.pack(fill=tk.X, ipady=int(4 * dpi), pady=(int(3 * dpi), 0))
+
+        auto_var = tk.BooleanVar(value=bool(self.config.get("auto_check", True)))
+        tk.Checkbutton(
+            card.body,
+            text="启动后及每 6 小时自动检查网页新版本",
+            variable=auto_var,
+            font=(THEME["font"], 8),
+            bg=THEME["card"],
+            fg=THEME["ink_muted"],
+            activebackground=THEME["card"],
+            selectcolor=THEME["card"],
+        ).pack(anchor="w", pady=(0, int(8 * dpi)))
+
+        # Progress bar & status
+        prog_bar = PillProgressBar(card.body, height=int(12 * dpi), parent_bg=THEME["card"])
+        prog_bar.pack(fill=tk.X, pady=(int(2 * dpi), int(4 * dpi)))
+        prog_bar.set_progress(0.0)
+
+        status_var = tk.StringVar(
+            value="点击下方按钮将自动下载最新版便携包、解压覆盖安装并重启。" if has_update else "可修改上方地址后点击「重新检查」。"
+        )
+        tk.Label(
+            card.body,
+            textvariable=status_var,
+            font=(THEME["font"], 8),
+            fg=THEME["ink_muted"],
+            bg=THEME["card"],
+            anchor="w",
+            wraplength=int(400 * dpi),
+            justify="left",
+        ).pack(fill=tk.X, pady=(0, int(10 * dpi)))
+
+        btn_row = tk.Frame(card.body, bg=THEME["card"])
+        btn_row.pack(fill=tk.X)
+
+        def save_settings():
+            new_url = url_var.get().strip() or DEFAULT_UPDATE_URL
+            self.config["update_url"] = new_url
+            self.config["auto_check"] = bool(auto_var.get())
+            self.save_config()
+
+        def on_recheck():
+            save_settings()
+            win.destroy()
+            self.check_async(manual=True)
+
+        def on_start_update():
+            if not manifest or self._downloading:
+                return
+            save_settings()
+            self._start_download_and_install(manifest, prog_bar, status_var, win)
+
+        if has_update and manifest:
+            portable = manifest.get("portable") or {}
+            sz_str = portable.get("sizeLabel") or format_size(int(portable.get("sizeBytes") or 0))
+            PillButton(
+                btn_row,
+                text=f"⬇️ 下载 v{remote_ver} 并自动覆盖安装 ({sz_str})",
+                command=on_start_update,
+                variant="primary",
+                font_size=9,
+                bold=True,
+                padx=int(12 * dpi),
+                pady=int(7 * dpi),
+                radius=10,
+                parent_bg=THEME["card"],
+            ).pack(side=tk.LEFT, padx=(0, int(8 * dpi)))
+
+        PillButton(
+            btn_row,
+            text="🔄 重新检查",
+            command=on_recheck,
+            variant="soft",
+            font_size=9,
+            bold=False,
+            padx=int(10 * dpi),
+            pady=int(7 * dpi),
+            radius=10,
+            parent_bg=THEME["card"],
+        ).pack(side=tk.LEFT, padx=(0, int(8 * dpi)))
+
+        PillButton(
+            btn_row,
+            text="稍后再说",
+            command=lambda: (save_settings(), win.destroy()),
+            variant="ghost",
+            font_size=9,
+            bold=False,
+            padx=int(10 * dpi),
+            pady=int(7 * dpi),
+            radius=10,
+            parent_bg=THEME["card"],
+        ).pack(side=tk.RIGHT)
+
+        win.update_idletasks()
+        w = max(int(450 * dpi), win.winfo_reqwidth() + int(16 * dpi))
+        h = win.winfo_reqheight() + int(12 * dpi)
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        win.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
+
+    def _start_download_and_install(
+        self,
+        manifest: Dict,
+        prog_bar: PillProgressBar,
+        status_var: tk.StringVar,
+        win: tk.Toplevel,
+    ):
+        portable = manifest.get("portable") or {}
+        rel_url = portable.get("url") or ""
+        if not rel_url:
+            status_var.set("❌ 更新清单中缺少便携版 zip 下载地址")
+            return
+
+        download_url = urllib.parse.urljoin(self.update_url, rel_url)
+        expected_sha = str(portable.get("sha256") or "").strip().upper()
+        self._downloading = True
+
+        def set_ui(pct: float, msg: str):
+            def _u():
+                if tk.Toplevel.winfo_exists(win):
+                    prog_bar.set_progress(max(0.0, min(1.0, pct)))
+                    status_var.set(msg)
+            self.dispatch(_u)
+
+        def worker():
+            work_dir = Path(tempfile.gettempdir()) / "XiaozhiyuPetUpdate"
+            try:
+                if work_dir.exists():
+                    shutil.rmtree(work_dir, ignore_errors=True)
+                work_dir.mkdir(parents=True, exist_ok=True)
+                zip_path = work_dir / "update_package.zip"
+
+                set_ui(0.02, f"正在下载：{download_url}")
+                req = urllib.request.Request(
+                    download_url,
+                    headers={"User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) XiaozhiyuPet/{APP_VERSION}"},
+                )
+                sha = hashlib.sha256()
+                with urllib.request.urlopen(req, timeout=60) as resp, open(zip_path, "wb") as out_f:
+                    total = int(resp.headers.get("Content-Length") or portable.get("sizeBytes") or 0)
+                    done = 0
+                    while True:
+                        chunk = resp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                        sha.update(chunk)
+                        done += len(chunk)
+                        if total > 0:
+                            pct = min(0.82, (done / total) * 0.82)
+                            set_ui(pct, f"正在下载更新包… {format_size(done)} / {format_size(total)} ({int(done * 100 / total)}%)")
+
+                actual_sha = sha.hexdigest().upper()
+                if expected_sha and actual_sha != expected_sha:
+                    raise RuntimeError("更新包 SHA-256 校验不一致，已取消安装以保护本地文件")
+
+                set_ui(0.88, "下载完成，正在解压更新包…")
+                extract_dir = work_dir / "extracted"
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    zf.extractall(extract_dir)
+
+                # 自动识别单层根目录（如 小只芋桌宠/）
+                children = [p for p in extract_dir.iterdir()]
+                payload_root = children[0] if len(children) == 1 and children[0].is_dir() else extract_dir
+
+                set_ui(0.95, "解压完成，正在启动自动覆盖安装并重启…")
+                self._launch_apply_script(payload_root, work_dir)
+
+                def finish_and_exit():
+                    self._downloading = False
+                    if tk.Toplevel.winfo_exists(win):
+                        win.destroy()
+                    self.on_quit_for_update()
+
+                self.dispatch(finish_and_exit)
+            except Exception as exc:
+                self._downloading = False
+                set_ui(0.0, f"❌ 更新失败：{exc}")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _launch_apply_script(self, payload_root: Path, work_dir: Path):
+        pid = os.getpid()
+        target_dir = self.app_dir
+        is_frozen = bool(getattr(sys, "frozen", False))
+
+        if is_frozen:
+            relaunch_cmd = f'start "" "{target_dir / Path(sys.executable).name}"'
+        else:
+            relaunch_cmd = f'start "" "{sys.executable}" "{target_dir / "xiaozhiyu_pet.py"}"'
+
+        bat_path = work_dir / "apply_update.bat"
+        bat_content = (
+            "@echo off\r\n"
+            "chcp 65001 >nul\r\n"
+            "setlocal\r\n"
+            f"set PID={pid}\r\n"
+            f'set SRC="{payload_root}"\r\n'
+            f'set DST="{target_dir}"\r\n'
+            "for /L %%i in (1,1,20) do (\r\n"
+            '  tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul\r\n'
+            "  if errorlevel 1 goto :COPY_NOW\r\n"
+            "  timeout /t 1 /nobreak >nul\r\n"
+            ")\r\n"
+            ":COPY_NOW\r\n"
+            'robocopy %SRC% %DST% /E /R:5 /W:1 /XF pet_save.json pet_notes.json pet_ai_config.json pet_weibo_config.json pet_update_config.json >nul\r\n'
+            f"{relaunch_cmd}\r\n"
+            "timeout /t 2 /nobreak >nul\r\n"
+            f'rmdir /s /q "{work_dir}" >nul 2>&1\r\n'
+        )
+        bat_path.write_text(bat_content, encoding="utf-8")
+
+        creation_flags = 0
+        if os.name == "nt":
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+        subprocess.Popen(["cmd.exe", "/c", str(bat_path)], creationflags=creation_flags, close_fds=True)
