@@ -157,18 +157,15 @@ class PetUpdater:
                             self.say(f"发现新版本 v{remote_ver}！快来看看要不要更新吧 ✨", 5500)
                             self.show_update_dialog(manifest, has_update=True)
                     elif manual:
-                        self.say(f"当前已是最新版本 v{APP_VERSION} 啦 ✨", 4200)
-                        self.show_update_dialog(manifest, has_update=False)
+                        self.say(f"当前已是最新版本 v{APP_VERSION} 啦 ✨", 4500)
 
                 self.dispatch(on_done)
-            except Exception as exc:
-                err_msg = str(exc)
+            except Exception:
 
                 def on_err():
                     self._checking = False
                     if manual:
-                        self.say("检查更新失败，请确认网页服务已开启或检查更新地址～", 4500)
-                        self.show_update_dialog(None, has_update=False, error_msg=err_msg)
+                        self.say("检查更新失败啦，请检查网络后稍后再试～", 4500)
 
                 self.dispatch(on_err)
 
