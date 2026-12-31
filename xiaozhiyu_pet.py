@@ -503,6 +503,9 @@ class ProfileWindow:
         self.lbl_tools: Optional[tk.Label] = None
         self.prog_bar: Optional[PillProgressBar] = None
         self.btn_exclusive: Optional[PillButton] = None
+        self.var_quiet_mute: Optional[tk.BooleanVar] = None
+        self.var_quiet_full_mute: Optional[tk.BooleanVar] = None
+        self.var_quiet_no_action: Optional[tk.BooleanVar] = None
         self._kpi_vals: Dict[str, tk.Label] = {}
         self._thumb_sz: int = 86
 
@@ -772,6 +775,54 @@ class ProfileWindow:
         grid.columnconfigure(0, weight=1)
         grid.columnconfigure(1, weight=1)
 
+        # 静默模式勾选栏（禁言 + 完全禁言 + 禁动作）
+        quiet_bar = tk.Frame(
+            act_card.body,
+            bg=THEME["inset"],
+            highlightthickness=1,
+            highlightbackground=THEME["inset_border"],
+            padx=int(10 * dpi),
+            pady=int(7 * dpi),
+        )
+        quiet_bar.pack(fill=tk.X, pady=(int(8 * dpi), 0))
+        tk.Label(
+            quiet_bar,
+            text="🤫 静默模式",
+            font=(THEME["font"], 9, "bold"),
+            fg=THEME["ink"],
+            bg=THEME["inset"],
+            anchor="w",
+        ).pack(fill=tk.X, pady=(0, int(4 * dpi)))
+        quiet_checks = tk.Frame(quiet_bar, bg=THEME["inset"])
+        quiet_checks.pack(fill=tk.X)
+        self.var_quiet_mute = tk.BooleanVar(value=self.pet.is_proactive_muted())
+        self.var_quiet_full_mute = tk.BooleanVar(value=self.pet.is_full_muted())
+        self.var_quiet_no_action = tk.BooleanVar(value=self.pet.is_actions_disabled())
+        for idx, (txt, var, cmd) in enumerate(
+            [
+                ("🔇 禁言(不主动)", self.var_quiet_mute, lambda: self.pet.set_quiet_mute_speech(bool(self.var_quiet_mute.get()))),
+                ("🔕 完全禁言(无气泡)", self.var_quiet_full_mute, lambda: self.pet.set_quiet_full_mute(bool(self.var_quiet_full_mute.get()))),
+                ("🧍 禁动作(仅手动)", self.var_quiet_no_action, lambda: self.pet.set_quiet_disable_actions(bool(self.var_quiet_no_action.get()))),
+            ]
+        ):
+            quiet_checks.columnconfigure(idx, weight=1)
+            tk.Checkbutton(
+                quiet_checks,
+                text=txt,
+                variable=var,
+                command=cmd,
+                bg=THEME["inset"],
+                fg=THEME["ink_body"],
+                activebackground=THEME["inset"],
+                activeforeground=THEME["ink"],
+                selectcolor="#FFFFFF",
+                font=(THEME["font"], 8),
+                cursor="hand2",
+                highlightthickness=0,
+                bd=0,
+                anchor="w",
+            ).grid(row=0, column=idx, sticky="w", padx=(0 if idx == 0 else int(4 * dpi), 0))
+
         # 4. 伴侣小工具 & 微博快捷入口卡片
         tools_card = CardFrame(win, padx=int(15 * dpi), pady=int(11 * dpi))
         tools_card.pack(fill=tk.X, padx=pad_outer, pady=(0, int(8 * dpi)))
@@ -936,6 +987,12 @@ class ProfileWindow:
         if self.btn_exclusive and tk.Canvas.winfo_exists(self.btn_exclusive):
             ex_meta = EXCLUSIVE_ACTION_INFO.get(cur_form, EXCLUSIVE_ACTION_INFO["angel"])
             self.btn_exclusive.config(text=ex_meta["short_label"])
+        if self.var_quiet_mute is not None:
+            self.var_quiet_mute.set(self.pet.is_proactive_muted())
+        if self.var_quiet_full_mute is not None:
+            self.var_quiet_full_mute.set(self.pet.is_full_muted())
+        if self.var_quiet_no_action is not None:
+            self.var_quiet_no_action.set(self.pet.is_actions_disabled())
         if self.lbl_avatar and tk.Label.winfo_exists(self.lbl_avatar):
             try:
                 src_img = self.pet.base_images.get(avatar_key, self.pet.base_images["idle"]).copy()
@@ -1157,6 +1214,9 @@ class XiaozhiyuPet:
                 on_open_space=self.open_bilibili_space,
                 on_open_weibo=self.open_weibo_profile,
                 on_open_soundboard=self.soundboard.show,
+                on_toggle_quiet_mute=self.toggle_quiet_mute_speech,
+                on_toggle_quiet_full_mute=self.toggle_quiet_full_mute,
+                on_toggle_quiet_no_action=self.toggle_quiet_disable_actions,
                 on_toggle_autostart=self.toggle_autostart,
                 on_quit=self.quit_app,
                 get_state=lambda: {
@@ -1164,11 +1224,15 @@ class XiaozhiyuPet:
                     "click_through": self.click_through,
                     "is_live": self.live_monitor.is_live,
                     "autostart": get_autostart_enabled(),
+                    "quiet_mute_speech": self.is_proactive_muted(),
+                    "quiet_full_mute": self.is_full_muted(),
+                    "quiet_disable_actions": self.is_actions_disabled(),
                 },
             )
             self.tray.start()
 
         self.menu: Optional[tk.Menu] = None
+        self._menu_vars: List[tk.Variable] = []
         self._bind_events()
         self._apply_geometry()
 
@@ -1176,8 +1240,14 @@ class XiaozhiyuPet:
         if self.click_through:
             self.root.after(200, lambda: self._apply_click_through(True))
 
-        # 启动时播放「外星猫猫开飞碟空降」登场动画
-        self.start_ufo_arrive(is_startup=True)
+        # 启动时：若开启「静默禁动作」，静静停在原位；否则播放外星飞碟空降登场动画
+        if self.is_actions_disabled():
+            self._startup_done = True
+            self.state = "idle"
+            self.state_until = time.time() + 18.0
+            self.root.after(350, self._startup_greeting)
+        else:
+            self.start_ufo_arrive(is_startup=True)
         self._schedule_next_tick()
         self._schedule_chatter()
         self.root.after(COMPANION_INTERVAL_MS, self._companion_affection_tick)
@@ -1195,7 +1265,7 @@ class XiaozhiyuPet:
         self.updater.check_async(manual=True)
 
     def _update_poll_loop(self):
-        if self.exiting:
+        if self.is_quitting:
             return
         self.updater.check_async(manual=False)
         self.root.after(UPDATE_POLL_INTERVAL_MS, self._update_poll_loop)
@@ -1232,16 +1302,17 @@ class XiaozhiyuPet:
             self.save_data["daily_game_win"] = 0
 
     def _startup_greeting(self):
-        if self.user_hidden or self.hidden_by_fullscreen:
+        if self.user_hidden or self.hidden_by_fullscreen or self.is_quiet_muted():
             return
         special = get_special_day_info()
         if special:
-            self.say(get_startup_greeting(), duration_ms=6500)
-            self.spawn_particles(["🎂", "🎉", "♥", "✦"], "#FF6B9D", count=10)
+            self.say(get_startup_greeting(), duration_ms=6500, proactive=True)
+            if not self.is_actions_disabled():
+                self.spawn_particles(["🎂", "🎉", "♥", "✦"], "#FF6B9D", count=10)
         else:
             # 启动落地后随机融合外星飞碟空降问候与时间段问候
             msg = random.choice(UFO_ARRIVE_QUOTES) if random.random() < 0.65 else get_startup_greeting()
-            self.say(msg, duration_ms=5200)
+            self.say(msg, duration_ms=5200, proactive=True)
         self.audio.play_event("startup")
 
     def start_ufo_arrive(self, is_startup: bool = False):
@@ -1278,8 +1349,8 @@ class XiaozhiyuPet:
     def _companion_affection_tick(self):
         self._ensure_daily_reset()
         self.save_data["companion_minutes"] += 1
-        self._add_affection(COMPANION_AFFECTION)
-        if not self.user_hidden and not self.hidden_by_fullscreen:
+        self._add_affection(COMPANION_AFFECTION, proactive=True)
+        if not self.user_hidden and not self.hidden_by_fullscreen and not self.is_actions_disabled():
             self.spawn_particles(["♡"], "#F582A7", count=1)
         self._save_progress()
         self.profile.refresh()
@@ -1307,6 +1378,9 @@ class XiaozhiyuPet:
             "gravity": True,
             "topmost": True,
             "chatter_mode": "occasional",  # "active", "occasional", "off"
+            "quiet_mute_speech": False,
+            "quiet_full_mute": False,
+            "quiet_disable_actions": False,
             "fullscreen_autohide": True,
             "click_through": False,
             "live_monitor": True,
@@ -1762,18 +1836,22 @@ class XiaozhiyuPet:
             )
 
         if just_went_live:
-            self.bounce_ticks = 6
-            if self.state == "sleepy":
-                self.state = "idle"
-            self.audio.play_event("live", fallback_sfx="live.wav")
-            if not self.user_hidden and not self.hidden_by_fullscreen:
+            if not self.is_actions_disabled():
+                self.bounce_ticks = 6
+                if self.state == "sleepy":
+                    self.state = "idle"
+            if not self.is_quiet_muted():
+                self.audio.play_event("live", fallback_sfx="live.wav")
+            if not self.user_hidden and not self.hidden_by_fullscreen and not self.is_quiet_muted():
                 area_part = f"【{area}】" if area else ""
                 self.say(
                     f"🔴 小只芋开播啦！{area_part}《{title or '直播中'}》——点击气泡直接进直播间支援！",
                     duration_ms=9000,
                     on_click=self.open_live_room,
+                    proactive=True,
                 )
-                self.spawn_particles(["🔴", "✦", "★", "♥"], "#FF4D79", count=9)
+                if not self.is_actions_disabled():
+                    self.spawn_particles(["🔴", "✦", "★", "♥"], "#FF4D79", count=9)
         elif is_manual:
             if is_live:
                 self.say(
@@ -1789,10 +1867,10 @@ class XiaozhiyuPet:
             self._maybe_trigger_nolive_weibo_check()
 
     def _on_late_stream_egg(self):
-        if self.user_hidden or self.hidden_by_fullscreen:
+        if self.user_hidden or self.hidden_by_fullscreen or self.is_quiet_muted():
             return
         if self.save_data.get("chatter_mode", "occasional") != "off":
-            self.say(random.choice(LATE_STREAM_EGG_QUOTES), duration_ms=5200)
+            self.say(random.choice(LATE_STREAM_EGG_QUOTES), duration_ms=5200, proactive=True)
 
     def _badge_base_y(self) -> int:
         """计算头顶徽章紧贴呆毛上方的基准纵坐标（随缩放自适应，不再飘得过高）"""
@@ -1891,15 +1969,19 @@ class XiaozhiyuPet:
             target_url = post.url or WEIBO_PROFILE_URL
 
             if reason == "no_live_1010":
-                self.bounce_ticks = 6
-                if self.state == "sleepy":
-                    self.state = "idle"
-                self.say(
-                    f"⏰ 10:10 啦小只芋还没开播，我帮你查了她的最新微博{time_tag}：\n“{snippet}”\n(点我直达微博查看)",
-                    duration_ms=11000,
-                    on_click=lambda u=target_url: self.open_weibo_url(u),
-                )
-                self.spawn_particles(["🐦", "✦", "♡"], "#FF7AA2", count=6)
+                if not self.is_actions_disabled():
+                    self.bounce_ticks = 6
+                    if self.state == "sleepy":
+                        self.state = "idle"
+                if not self.is_quiet_muted():
+                    self.say(
+                        f"⏰ 10:10 啦小只芋还没开播，我帮你查了她的最新微博{time_tag}：\n“{snippet}”\n(点我直达微博查看)",
+                        duration_ms=11000,
+                        on_click=lambda u=target_url: self.open_weibo_url(u),
+                        proactive=True,
+                    )
+                    if not self.is_actions_disabled():
+                        self.spawn_particles(["🐦", "✦", "♡"], "#FF7AA2", count=6)
             elif reason == "manual":
                 self.bounce_ticks = 5
                 self.say(
@@ -1909,32 +1991,39 @@ class XiaozhiyuPet:
                 )
                 self.spawn_particles(["🐦", "✦"], "#7EB6F5", count=5)
             elif reason in ("hourly", "startup_sync") and has_new_post:
-                self.bounce_ticks = 6
-                if self.state == "sleepy":
-                    self.state = "idle"
-                self.say(
-                    f"🐦 小只芋发新微博啦！{time_tag}\n“{snippet}”\n(点我直达微博查看)",
-                    duration_ms=11000,
-                    on_click=lambda u=target_url: self.open_weibo_url(u),
-                )
-                self.spawn_particles(["🐦", "✦", "★", "♥"], "#FF7AA2", count=8)
+                if not self.is_actions_disabled():
+                    self.bounce_ticks = 6
+                    if self.state == "sleepy":
+                        self.state = "idle"
+                if not self.is_quiet_muted():
+                    self.say(
+                        f"🐦 小只芋发新微博啦！{time_tag}\n“{snippet}”\n(点我直达微博查看)",
+                        duration_ms=11000,
+                        on_click=lambda u=target_url: self.open_weibo_url(u),
+                        proactive=True,
+                    )
+                    if not self.is_actions_disabled():
+                        self.spawn_particles(["🐦", "✦", "★", "♥"], "#FF7AA2", count=8)
             return
 
         # 拉取失败时的友好反馈
         self.profile.refresh()
         if reason == "no_live_1010":
-            if error_code == "need_auth":
-                self.say(
-                    "⏰ 10:10 啦小只芋今天还没开播！点我扫码登录微博就能自动帮你查最新微博，或右键直接打开微博主页~",
-                    duration_ms=9500,
-                    on_click=self.weibo_settings.show,
-                )
-            else:
-                self.say(
-                    "⏰ 10:10 啦小只芋今天还没开播！刚去查微博有点网络卡顿，点我直接打开小只芋微博主页看看吧~",
-                    duration_ms=8500,
-                    on_click=self.open_weibo_profile,
-                )
+            if not self.is_quiet_muted():
+                if error_code == "need_auth":
+                    self.say(
+                        "⏰ 10:10 啦小只芋今天还没开播！点我扫码登录微博就能自动帮你查最新微博，或右键直接打开微博主页~",
+                        duration_ms=9500,
+                        on_click=self.weibo_settings.show,
+                        proactive=True,
+                    )
+                else:
+                    self.say(
+                        "⏰ 10:10 啦小只芋今天还没开播！刚去查微博有点网络卡顿，点我直接打开小只芋微博主页看看吧~",
+                        duration_ms=8500,
+                        on_click=self.open_weibo_profile,
+                        proactive=True,
+                    )
         elif reason == "manual":
             if error_code == "need_auth":
                 self.say(
@@ -2029,7 +2118,7 @@ class XiaozhiyuPet:
 
     def open_bubble_chat_input(self):
         """双击小只芋或点击 AI 回复气泡：在同款对话气泡中弹出空白输入框直接聊天"""
-        if self.user_hidden or self.hidden_by_fullscreen:
+        if self.user_hidden or self.hidden_by_fullscreen or self.is_full_muted():
             return
         if not self.ai_chat.client.is_configured():
             self.say(
@@ -2157,14 +2246,18 @@ class XiaozhiyuPet:
             self._save_progress()
             self.profile.refresh()
 
-    def _add_affection(self, delta: int):
+    def _add_affection(self, delta: int, proactive: bool = False):
         old_title = get_title_info(self.save_data["affection"])[0][1]
         self.save_data["affection"] += delta
         new_title = get_title_info(self.save_data["affection"])[0][1]
         if new_title != old_title:
             self.root.after(
                 1800,
-                lambda: self.say(f"🎉 恭喜解锁新芋友称号：【{new_title}】！谢谢芋友一直陪着我~", duration_ms=5500),
+                lambda: self.say(
+                    f"🎉 恭喜解锁新芋友称号：【{new_title}】！谢谢芋友一直陪着我~",
+                    duration_ms=5500,
+                    proactive=proactive,
+                ),
             )
 
     def feed_milktea(self):
@@ -2309,8 +2402,14 @@ class XiaozhiyuPet:
         self.set_form(nxt)
 
     def toggle_walk(self):
+        if self.is_actions_disabled() and not self.walk_enabled:
+            self.say("当前已开启静默「禁动作」，如需单次散步可点「向左/向右散步」，或先取消勾选「禁动作」哦~", duration_ms=3600)
+            return
         self.walk_enabled = not self.walk_enabled
         if self.walk_enabled:
+            if self.is_actions_disabled():
+                self.say("当前已开启静默「禁动作」，已记录开启桌面散步，取消「禁动作」后就会恢复自由巡逻~", duration_ms=3400)
+                return
             self.state = "walk"
             self.live2d_tick = 0
             self.state_until = time.time() + 12.0
@@ -2366,11 +2465,73 @@ class XiaozhiyuPet:
         self.bubble.win.attributes("-topmost", self.save_data["topmost"])
         self._save_progress()
 
+    def is_proactive_muted(self) -> bool:
+        return bool(self.save_data.get("quiet_mute_speech", False))
+
+    def is_full_muted(self) -> bool:
+        return bool(self.save_data.get("quiet_full_mute", False))
+
+    def is_quiet_muted(self) -> bool:
+        return self.is_proactive_muted() or self.is_full_muted()
+
+    def is_actions_disabled(self) -> bool:
+        return bool(self.save_data.get("quiet_disable_actions", False))
+
+    def set_quiet_mute_speech(self, enabled: bool):
+        enabled = bool(enabled)
+        self.save_data["quiet_mute_speech"] = enabled
+        self._save_progress()
+        self.profile.refresh()
+        if enabled:
+            self.say("🔇 已开启静默「禁言」，接下来我不会再主动说话啦~", duration_ms=2800)
+        else:
+            self.say("🔊 已关闭静默「禁言」，又可以主动陪你唠嗑啦~", duration_ms=2800)
+
+    def toggle_quiet_mute_speech(self):
+        self.set_quiet_mute_speech(not self.is_proactive_muted())
+
+    def set_quiet_full_mute(self, enabled: bool):
+        enabled = bool(enabled)
+        self.save_data["quiet_full_mute"] = enabled
+        if enabled:
+            self.bubble.hide()
+        self._save_progress()
+        self.profile.refresh()
+        if not enabled:
+            self.say("🔊 已关闭「完全禁言」，点击和互动气泡已恢复~", duration_ms=2800)
+
+    def toggle_quiet_full_mute(self):
+        self.set_quiet_full_mute(not self.is_full_muted())
+
+    def set_quiet_disable_actions(self, enabled: bool):
+        enabled = bool(enabled)
+        self.save_data["quiet_disable_actions"] = enabled
+        if enabled and self.state in ("walk", "gaming", "exclusive", "reading", "sleepy"):
+            self.state = "idle"
+            self.live2d_tick = 0
+            self.turn_ticks = 0
+            self.facing_left = False
+            self.vx = 0.0
+            self.state_until = time.time() + 18.0
+        self._save_progress()
+        self.profile.refresh()
+        if enabled:
+            self.say("🧍 已开启静默「禁动作」，我会乖乖待在原地不动，除非你选择互动动作~", duration_ms=3400)
+        else:
+            self.say("🐾 已关闭静默「禁动作」，我又可以自由走动和做动作啦~", duration_ms=3000)
+
+    def toggle_quiet_disable_actions(self):
+        self.set_quiet_disable_actions(not self.is_actions_disabled())
+
     def set_chatter_mode(self, mode: str):
         if mode not in ("active", "occasional", "off"):
             mode = "occasional"
         self.save_data["chatter_mode"] = mode
+        if mode != "off" and self.is_quiet_muted():
+            self.save_data["quiet_mute_speech"] = False
+            self.save_data["quiet_full_mute"] = False
         self._save_progress()
+        self.profile.refresh()
         labels = {
             "active": "已切换为「活泼」模式！我会经常跟你唠嗑的~",
             "occasional": "已切换为「偶尔」模式，隔一会儿才冒个泡陪你~",
@@ -2455,19 +2616,23 @@ class XiaozhiyuPet:
         self.reminders.refresh()
         if self.pomodoro_remaining == 0:
             self.pomodoro_timer_id = None
-            self.bounce_ticks = 6
+            if not self.is_actions_disabled():
+                self.bounce_ticks = 6
             self.audio.play_event("reminder", fallback_sfx="reminder.wav")
             if self.active_timer_kind == "pomodoro":
                 self.save_data["pomodoro_count"] += 1
                 self._add_affection(POMODORO_AFFECTION)
-                self.state = "milktea"
-                self.state_until = time.time() + 10.0
+                if not self.is_actions_disabled():
+                    self.state = "milktea"
+                    self.state_until = time.time() + 10.0
                 self.say(random.choice(POMODORO_DONE_QUOTES), duration_ms=6500)
-                self.spawn_particles(["🎉", "♥", "🧋", "★"], "#FF6B9D", count=10)
+                if not self.is_actions_disabled():
+                    self.spawn_particles(["🎉", "♥", "🧋", "★"], "#FF6B9D", count=10)
                 self._save_progress()
             else:
                 self.say(f"⏰ 「{self.active_timer_label}」时间到啦！{random.choice(CUSTOM_TIMER_DONE_QUOTES)}", duration_ms=6500)
-                self.spawn_particles(["⏰", "✦", "★"], "#FF6B9D", count=8)
+                if not self.is_actions_disabled():
+                    self.spawn_particles(["⏰", "✦", "★"], "#FF6B9D", count=8)
             self._update_live_badge()
             self.profile.refresh()
             self.reminders.refresh()
@@ -2521,10 +2686,11 @@ class XiaozhiyuPet:
 
     def _on_hydration_trigger(self):
         self.hydration_timer_id = None
-        if not self.user_hidden and not self.hidden_by_fullscreen:
-            self.bounce_ticks = 6
-            self.say(random.choice(HYDRATION_REMINDER_QUOTES), duration_ms=6500)
-            self.spawn_particles(["💧", "✦", "♡"], "#7EB6F5", count=6)
+        if not self.user_hidden and not self.hidden_by_fullscreen and not self.is_quiet_muted():
+            if not self.is_actions_disabled():
+                self.bounce_ticks = 6
+                self.spawn_particles(["💧", "✦", "♡"], "#7EB6F5", count=6)
+            self.say(random.choice(HYDRATION_REMINDER_QUOTES), duration_ms=6500, proactive=True)
             self.audio.play_event("reminder", fallback_sfx="reminder.wav")
         self._schedule_hydration()
 
@@ -2638,6 +2804,7 @@ class XiaozhiyuPet:
 
     def _on_right_click(self, event):
         self._ensure_daily_reset()
+        self._menu_vars = []
         menu = self._make_submenu(self.root)
 
         aff = self.save_data["affection"]
@@ -2664,6 +2831,7 @@ class XiaozhiyuPet:
 
         form_menu = self._make_submenu(menu)
         form_var = tk.StringVar(value=cur_form)
+        self._menu_vars.append(form_var)
         form_menu.add_radiobutton(label="😇 天使猫猫 (日常 · 展翅撒糖)", variable=form_var, value="angel", command=lambda: self.set_form("angel"))
         form_menu.add_radiobutton(label="🧢 亚文化猫耳帽 (球棒 · 全垒打)", variable=form_var, value="subculture", command=lambda: self.set_form("subculture"))
         form_menu.add_radiobutton(label="🔫 冷酷枪女 (直双马尾 · 战术瞄准)", variable=form_var, value="gunner", command=lambda: self.set_form("gunner"))
@@ -2682,6 +2850,31 @@ class XiaozhiyuPet:
         act_menu.add_separator()
         act_menu.add_command(label="🛸 重播外星飞碟空降", command=lambda: self.start_ufo_arrive(is_startup=False))
         menu.add_cascade(label="🎬 互动动作", menu=act_menu)
+
+        # 静默模式子菜单（勾选：禁言 + 完全禁言 + 禁动作）
+        quiet_menu = self._make_submenu(menu)
+        quiet_mute_var = tk.BooleanVar(value=self.is_proactive_muted())
+        quiet_full_mute_var = tk.BooleanVar(value=self.is_full_muted())
+        quiet_no_act_var = tk.BooleanVar(value=self.is_actions_disabled())
+        self._menu_vars.extend([quiet_mute_var, quiet_full_mute_var, quiet_no_act_var])
+        quiet_menu.add_checkbutton(
+            label="🔇 禁言 (不主动说话)",
+            variable=quiet_mute_var,
+            command=lambda: self.set_quiet_mute_speech(bool(quiet_mute_var.get())),
+        )
+        quiet_menu.add_checkbutton(
+            label="🔕 完全禁言 (点击/互动也不弹气泡)",
+            variable=quiet_full_mute_var,
+            command=lambda: self.set_quiet_full_mute(bool(quiet_full_mute_var.get())),
+        )
+        quiet_menu.add_checkbutton(
+            label="🧍 禁动作 (不自主移动/做动作)",
+            variable=quiet_no_act_var,
+            command=lambda: self.set_quiet_disable_actions(bool(quiet_no_act_var.get())),
+        )
+        quiet_active = self.is_quiet_muted() or self.is_actions_disabled()
+        quiet_label = "🤫 静默模式 (已开启)" if quiet_active else "🤫 静默模式"
+        menu.add_cascade(label=quiet_label, menu=quiet_menu)
 
         # 休闲小游戏子菜单（扫雷 初/中/高 + 五子棋）
         game_menu = self._make_submenu(menu)
@@ -2712,6 +2905,7 @@ class XiaozhiyuPet:
         rem_menu.add_command(label=pomo_label, command=self.toggle_pomodoro)
         rem_menu.add_separator()
         hyd_var = tk.IntVar(value=int(self.save_data.get("hydration_minutes", 45)))
+        self._menu_vars.append(hyd_var)
         for mins, lbl in [(0, "💧 喝水提醒：关闭"), (30, "💧 喝水提醒：每 30 分钟"), (45, "💧 喝水提醒：每 45 分钟"), (60, "💧 喝水提醒：每 60 分钟")]:
             rem_menu.add_radiobutton(label=lbl, variable=hyd_var, value=mins, command=lambda m=mins: self.set_hydration_interval(m))
         menu.add_cascade(label="⏰ 提醒与专注", menu=rem_menu)
@@ -2771,6 +2965,7 @@ class XiaozhiyuPet:
 
         chat_menu = self._make_submenu(pref_menu)
         chat_var = tk.StringVar(value=self.save_data.get("chatter_mode", "occasional"))
+        self._menu_vars.append(chat_var)
         chat_menu.add_radiobutton(label="活泼 (经常聊天)", variable=chat_var, value="active", command=lambda: self.set_chatter_mode("active"))
         chat_menu.add_radiobutton(label="偶尔 (默认推荐)", variable=chat_var, value="occasional", command=lambda: self.set_chatter_mode("occasional"))
         chat_menu.add_radiobutton(label="仅互动时说话 (免打扰)", variable=chat_var, value="off", command=lambda: self.set_chatter_mode("off"))
@@ -2781,6 +2976,7 @@ class XiaozhiyuPet:
         audio_menu.add_checkbutton(label="启用声音", variable=audio_on_var, command=lambda: self.set_audio_enabled(audio_on_var.get()))
         audio_menu.add_separator()
         vol_var = tk.IntVar(value=int(self.save_data.get("audio_volume", 70)))
+        self._menu_vars.extend([audio_on_var, vol_var])
         for v in (30, 70, 100):
             audio_menu.add_radiobutton(label=f"音量 {v}%", variable=vol_var, value=v, command=lambda val=v: self.set_audio_volume(val))
         audio_menu.add_separator()
@@ -2795,6 +2991,7 @@ class XiaozhiyuPet:
         fs_var = tk.BooleanVar(value=self.save_data.get("fullscreen_autohide", True))
         ct_var = tk.BooleanVar(value=self.click_through)
         auto_var = tk.BooleanVar(value=get_autostart_enabled())
+        self._menu_vars.extend([grav_var, top_var, fs_var, ct_var, auto_var])
         pref_menu.add_checkbutton(label="🧲 重力落回任务栏", variable=grav_var, command=self.toggle_gravity)
         pref_menu.add_checkbutton(label="📌 窗口始终置顶", variable=top_var, command=self.toggle_topmost)
         pref_menu.add_checkbutton(label="🎮 全屏游戏/视频自动隐身", variable=fs_var, command=self.toggle_fullscreen_autohide)
@@ -2814,8 +3011,16 @@ class XiaozhiyuPet:
 
     # ==================== 气泡、粒子与主循环 ====================
 
-    def say(self, text: str, duration_ms: int = 4400, on_click: Optional[Callable[[], None]] = None):
-        if self.user_hidden or self.hidden_by_fullscreen:
+    def say(
+        self,
+        text: str,
+        duration_ms: int = 4400,
+        on_click: Optional[Callable[[], None]] = None,
+        proactive: bool = False,
+    ):
+        if self.user_hidden or self.hidden_by_fullscreen or self.is_full_muted():
+            return
+        if proactive and self.is_quiet_muted():
             return
         # 用户正在空白气泡里打字时，不被普通闲聊气泡打断
         if self.bubble.input_mode and on_click is None:
@@ -2900,6 +3105,7 @@ class XiaozhiyuPet:
         mode = self.save_data.get("chatter_mode", "occasional")
         if (
             mode != "off"
+            and not self.is_quiet_muted()
             and not self.user_hidden
             and not self.hidden_by_fullscreen
             and not self.dragging
@@ -2915,11 +3121,16 @@ class XiaozhiyuPet:
                     pool = POKE_QUOTES_SUBCULTURE
                 else:
                     pool = IDLE_CHATTER
-                self.say(random.choice(pool), duration_ms=4200)
+                self.say(random.choice(pool), duration_ms=4200, proactive=True)
         self._schedule_chatter()
 
     def _choose_next_ai_state(self):
         now = time.time()
+        if self.is_actions_disabled():
+            # 静默模式「禁动作」开启：始终保持在原地待机，不自主移动也不自主切换动作
+            self.state = "idle"
+            self.state_until = now + 15.0
+            return
         if self.bubble.input_mode:
             # 用户在气泡里打字时乖乖留在原地等待
             if self.state == "walk":
@@ -3009,7 +3220,7 @@ class XiaozhiyuPet:
         self.state = picked
         if picked in ("idle", "gaming", "exclusive", "walk"):
             self.live2d_tick = 0
-        chatter_on = self.save_data.get("chatter_mode", "occasional") != "off"
+        chatter_on = (self.save_data.get("chatter_mode", "occasional") != "off") and (not self.is_quiet_muted())
         if picked == "walk":
             self.vx = random.choice([-1.35, 1.35]) * self.scale
             new_facing = self.vx < 0
@@ -3025,7 +3236,7 @@ class XiaozhiyuPet:
             # 拿手柄打游戏：统一 12 秒后停下回到待机
             self.state_until = now + 12.0
             if chatter_on and not self.bubble.visible and random.random() < 0.45:
-                self.say(random.choice(GAMING_QUOTES), duration_ms=4600)
+                self.say(random.choice(GAMING_QUOTES), duration_ms=4600, proactive=True)
         elif picked == "exclusive":
             if prev_state == "walk":
                 self._trigger_turn(False)
@@ -3035,21 +3246,21 @@ class XiaozhiyuPet:
             if chatter_on and not self.bubble.visible and random.random() < 0.55:
                 cur_form = self.save_data.get("form", "angel")
                 meta = EXCLUSIVE_ACTION_INFO.get(cur_form, EXCLUSIVE_ACTION_INFO["angel"])
-                self.say(random.choice(meta["quotes"]), duration_ms=4600)
+                self.say(random.choice(meta["quotes"]), duration_ms=4600, proactive=True)
         elif picked == "reading":
             if prev_state == "walk":
                 self._trigger_turn(False)
             # 看番茄小说：统一 12 秒后停下回到待机
             self.state_until = now + 12.0
             if chatter_on and not self.bubble.visible and random.random() < 0.4:
-                self.say(random.choice(READING_QUOTES), duration_ms=4400)
+                self.say(random.choice(READING_QUOTES), duration_ms=4400, proactive=True)
         elif picked == "sleepy":
             if prev_state == "walk":
                 self._trigger_turn(False)
             # 抱猫猫玩偶打盹：统一 12 秒后停下回到待机
             self.state_until = now + 12.0
             if chatter_on and not self.bubble.visible and random.random() < 0.35:
-                self.say(random.choice(SLEEP_QUOTES), duration_ms=4400)
+                self.say(random.choice(SLEEP_QUOTES), duration_ms=4400, proactive=True)
         else:
             if prev_state == "walk":
                 self._trigger_turn(False)
@@ -3214,7 +3425,10 @@ class XiaozhiyuPet:
                     self.state_until = now + random.uniform(14.0, 24.0)
 
             if self.state == "idle" and now >= self.state_until:
-                self._choose_next_ai_state()
+                if self.is_actions_disabled():
+                    self.state_until = now + 15.0
+                else:
+                    self._choose_next_ai_state()
             elif self.state != "exclusive" and now >= self.state_until:
                 self.state = "idle"
                 self.live2d_tick = 0

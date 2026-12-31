@@ -26,7 +26,7 @@ from typing import Callable, Dict, Optional, Tuple
 
 from pet_ui import THEME, CardFrame, PillButton, PillProgressBar, apply_window_theme, get_dpi
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 DEFAULT_UPDATE_URL = "https://xzy.loc.cc/downloads/version.json"
 UPDATE_POLL_INTERVAL_MS = 6 * 60 * 60 * 1000  # 每 6 小时定期检查一次
 

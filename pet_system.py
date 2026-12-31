@@ -336,6 +336,9 @@ class TrayController:
         get_state: Callable[[], dict],
         on_open_weibo: Optional[Callable[[], None]] = None,
         on_open_soundboard: Optional[Callable[[], None]] = None,
+        on_toggle_quiet_mute: Optional[Callable[[], None]] = None,
+        on_toggle_quiet_full_mute: Optional[Callable[[], None]] = None,
+        on_toggle_quiet_no_action: Optional[Callable[[], None]] = None,
     ):
         self.dispatch = dispatch
         self.get_state = get_state
@@ -352,6 +355,37 @@ class TrayController:
         def call_ui(fn):
             return lambda _icon, _item: self.dispatch(fn)
 
+        quiet_items = []
+        if on_toggle_quiet_mute is not None and on_toggle_quiet_no_action is not None:
+            sub_items = [
+                pystray.MenuItem(
+                    "🔇 禁言 (不主动说话)",
+                    call_ui(on_toggle_quiet_mute),
+                    checked=lambda _item: self.get_state().get("quiet_mute_speech", False),
+                ),
+            ]
+            if on_toggle_quiet_full_mute is not None:
+                sub_items.append(
+                    pystray.MenuItem(
+                        "🔕 完全禁言 (互动也不弹气泡)",
+                        call_ui(on_toggle_quiet_full_mute),
+                        checked=lambda _item: self.get_state().get("quiet_full_mute", False),
+                    )
+                )
+            sub_items.append(
+                pystray.MenuItem(
+                    "🧍 禁动作 (仅手动互动)",
+                    call_ui(on_toggle_quiet_no_action),
+                    checked=lambda _item: self.get_state().get("quiet_disable_actions", False),
+                )
+            )
+            quiet_items.append(
+                pystray.MenuItem(
+                    "🤫 静默模式",
+                    pystray.Menu(*sub_items),
+                )
+            )
+
         menu = pystray.Menu(
             pystray.MenuItem(
                 lambda _item: "👁 隐藏小只芋" if self.get_state().get("visible", True) else "👁 显示小只芋",
@@ -363,6 +397,7 @@ class TrayController:
                 call_ui(on_toggle_click_through),
                 checked=lambda _item: self.get_state().get("click_through", False),
             ),
+            *quiet_items,
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
                 lambda _item: "🔴 前往小只芋直播间 (正在直播!)" if self.get_state().get("is_live", False) else "📺 前往小只芋直播间",
