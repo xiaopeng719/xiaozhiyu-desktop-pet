@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
 一键打包「小只芋桌宠」两个免 Python 的 Windows 发行版：
-1. release_out/XiaozhiyuPet-v2.1.0-Portable-Win64.zip   （解压即用便携版）
-2. release_out/XiaozhiyuPet-v2.1.0-Setup-Win64.exe      （图形化向导安装版）
+1. release_out/XiaozhiyuPet-v2.1.1-Portable-Win64.zip   （解压即用便携版）
+2. release_out/XiaozhiyuPet-v2.1.1-Setup-Win64.exe      （图形化向导安装版）
 """
 
 import shutil
@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
-VERSION = "v2.1.0"
+VERSION = "v2.1.1"
 APP_EXE_NAME = "小只芋桌宠"
 PORTABLE_ZIP_NAME = f"XiaozhiyuPet-{VERSION}-Portable-Win64.zip"
 SETUP_EXE_NAME = f"XiaozhiyuPet-{VERSION}-Setup-Win64"
@@ -53,6 +53,7 @@ def main():
     icon_ico = APP_DIR / "assets" / "app_icon.ico"
 
     # 1. PyInstaller 打包主程序（onedir 模式：启动极快、无临时解压延迟）
+    # 注意：assets 与 soundboard 直接放在程序根目录供用户访问与扩展，不重复打进 _internal/（可省下 ~27.7 MB）
     run_step(
         [
             sys.executable, "-m", "PyInstaller",
@@ -62,8 +63,6 @@ def main():
             "--windowed",
             "--name", APP_EXE_NAME,
             "--icon", str(icon_ico),
-            "--add-data", "assets;assets",
-            "--add-data", "soundboard;soundboard",
             "--hidden-import", "pystray._win32",
             "--hidden-import", "PIL._tkinter_finder",
             "--exclude-module", "cv2",
@@ -78,10 +77,17 @@ def main():
     if not (portable_dir / f"{APP_EXE_NAME}.exe").exists():
         raise FileNotFoundError("主程序 exe 未生成")
 
-    # 2. 在便携版目录补充 assets、soundboard 声音按钮目录与使用说明
+    # 确保 _internal 下无重复的资源目录
+    for dup_name in ("assets", "soundboard"):
+        dup_dir = portable_dir / "_internal" / dup_name
+        if dup_dir.exists():
+            shutil.rmtree(dup_dir, ignore_errors=True)
+
+    # 2. 在便携版根目录放入 assets、soundboard 声音按钮目录与使用说明
     dst_assets = portable_dir / "assets"
-    if not dst_assets.exists():
-        shutil.copytree(APP_DIR / "assets", dst_assets)
+    if dst_assets.exists():
+        shutil.rmtree(dst_assets, ignore_errors=True)
+    shutil.copytree(APP_DIR / "assets", dst_assets)
 
     dst_soundboard = portable_dir / "soundboard"
     if (APP_DIR / "soundboard").exists():
@@ -90,7 +96,7 @@ def main():
         shutil.copytree(APP_DIR / "soundboard", dst_soundboard)
 
     (portable_dir / "使用说明.txt").write_text(
-        "【小只芋 Windows 桌面宠物 v2.1.0 · 解压即用便携版】\n\n"
+        "【小只芋 Windows 桌面宠物 v2.1.1 · 解压即用便携版】\n\n"
         "1. 直接双击「小只芋桌宠.exe」即可启动（无需安装 Python，首次启动小只芋会开着飞碟空降桌面！）。\n"
         "2. 内置 3 套统一二次元画风造型（天使猫猫 / 亚文化猫耳帽棒球棍 / 冷酷枪女）与 12 套 24 FPS 丝滑透明动图（待机 / 走路 / 拿手柄打游戏 / 各造型专属招牌动作）。\n"
         "3. 右键「🤫 静默模式」或在控制面板/系统托盘中，可自由勾选【🔇 禁言（不主动说话）】、【🔕 完全禁言（点击/互动也不弹气泡）】与【🧍 禁动作（不自主移动/做动作，仅响应手动互动动作）】，学习办公零打扰！\n"

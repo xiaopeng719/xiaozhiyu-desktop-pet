@@ -4,7 +4,7 @@
 
 **一款为 B 站虚拟主播「小只芋」粉丝（芋友）打造的轻量化、高质感、支持自定义大模型 AI 与休闲小游戏的 Windows 透明桌面宠物**
 
-[![Version](https://img.shields.io/badge/Release-v2.1.0-e86390?style=flat-square)](../../releases)
+[![Version](https://img.shields.io/badge/Release-v2.1.1-e86390?style=flat-square)](../../releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-ff85b3?style=flat-square)](#下载与安装)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-8abcf6?style=flat-square)](#源码运行)
 [![License](https://img.shields.io/badge/License-MIT-f2729b?style=flat-square)](LICENSE)
@@ -13,7 +13,7 @@
 
 ![小只芋桌宠 2.0 造型预览](docs/preview_showcase.png)
 
-[📥 前往 Releases 下载 v2.1.0 成品](../../releases) · [📺 小只芋 B 站直播间](https://live.bilibili.com/25252667) · [🏠 小只芋 B 站个人空间](https://space.bilibili.com/375191059) · [🐦 小只芋微博主页](https://m.weibo.cn/profile/7947218934)
+[📥 前往 Releases 下载 v2.1.1 成品](../../releases) · [📺 小只芋 B 站直播间](https://live.bilibili.com/25252667) · [🏠 小只芋 B 站个人空间](https://space.bilibili.com/375191059) · [🐦 小只芋微博主页](https://m.weibo.cn/profile/7947218934)
 
 </div>
 
@@ -57,8 +57,8 @@
 
 | 版本 | 文件名 | 特点与适用场景 |
 | :--- | :--- | :--- |
-| **📦 解压即用便携版** | `XiaozhiyuPet-v2.1.0-Portable-Win64.zip` | 绿色免安装，解压后双击 `小只芋桌宠.exe` 即可运行（好感度与配置自动保存在 `%APPDATA%\XiaozhiyuPet`，升级换目录不清零）。 |
-| **💿 安装即用向导版** | `XiaozhiyuPet-v2.1.0-Setup-Win64.exe` | 柔樱主题图形化安装向导，一键创建桌面快捷方式、开始菜单图标、支持开机自启与标准卸载（卸载/重装均保留好感度）。 |
+| **📦 解压即用便携版** | `XiaozhiyuPet-v2.1.1-Portable-Win64.zip` | 绿色免安装，解压后双击 `小只芋桌宠.exe` 即可运行（好感度与配置自动保存在 `%APPDATA%\XiaozhiyuPet`，升级换目录不清零）。 |
+| **💿 安装即用向导版** | `XiaozhiyuPet-v2.1.1-Setup-Win64.exe` | 柔樱主题图形化安装向导，一键创建桌面快捷方式、开始菜单图标、支持开机自启与标准卸载（卸载/重装均保留好感度）。 |
 
 > **提示**：由于未购买商业代码签名证书，Windows Defender SmartScreen 首次运行可能会弹出“已保护你的电脑”，点击 **「更多信息」→「仍要运行」** 即可（全部源码公开可查）。
 

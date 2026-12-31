@@ -17,16 +17,18 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tkinter as tk
 import urllib.parse
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from pet_ui import THEME, CardFrame, PillButton, PillProgressBar, apply_window_theme, get_dpi
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 DEFAULT_UPDATE_URL = "https://xzy.loc.cc/downloads/version.json"
 UPDATE_POLL_INTERVAL_MS = 6 * 60 * 60 * 1000  # 每 6 小时定期检查一次
 
@@ -54,6 +56,25 @@ def format_size(size_bytes: int) -> str:
     if mb >= 1:
         return f"{mb:.1f} MB"
     return f"{size_bytes / 1024:.0f} KB"
+
+
+def format_speed(bytes_per_sec: float) -> str:
+    if bytes_per_sec >= 1024 * 1024:
+        return f"{bytes_per_sec / (1024 * 1024):.2f} MB/s"
+    if bytes_per_sec >= 1024:
+        return f"{bytes_per_sec / 1024:.0f} KB/s"
+    return f"{max(0, int(bytes_per_sec))} B/s"
+
+
+def format_eta(seconds: float) -> str:
+    sec = max(1, int(round(seconds)))
+    if sec < 60:
+        return f"{sec}秒"
+    m, s = divmod(sec, 60)
+    if m < 60:
+        return f"{m}分{s:02d}秒"
+    h, m = divmod(m, 60)
+    return f"{h}小时{m}分"
 
 
 class PetUpdater:
@@ -375,6 +396,219 @@ class PetUpdater:
         win.deiconify()
         win.lift()
 
+    def _download_package(
+        self,
+        download_url: str,
+        zip_path: Path,
+        work_dir: Path,
+        expected_total: int,
+        set_ui: Callable[[float, str], None],
+    ) -> str:
+        """
+        支持 HTTP Range 智能多线程分块下载（带断点重试 + 实时速度/预计剩余时间显示）：
+        - 若服务端返回 x-pet-download-limit / x-pet-download-used，则自动按剩余免限速额度并发（最多 3 线程），避免触发限速；
+        - 若服务端无次数限制且支持 Range，自动 4 线程并发下载；
+        - 若服务端不支持 Range 或文件 <= 2 MB，自动无缝退回单流下载。
+        返回下载完成后的文件 SHA-256（大写十六进制）。
+        """
+        ua = f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) XiaozhiyuPet/{APP_VERSION}"
+        progress_lock = threading.Lock()
+        state = {
+            "done": 0,
+            "total": max(0, int(expected_total or 0)),
+            "threads": 1,
+            "start_ts": time.monotonic(),
+            "last_ui_ts": 0.0,
+        }
+
+        def report_progress(delta: int, force: bool = False):
+            with progress_lock:
+                state["done"] = max(0, state["done"] + delta)
+                now = time.monotonic()
+                if not force and (now - state["last_ui_ts"]) < 0.25:
+                    return
+                state["last_ui_ts"] = now
+                done = state["done"]
+                total = state["total"]
+                threads = state["threads"]
+                elapsed = max(0.05, now - state["start_ts"])
+
+            speed = done / elapsed
+            speed_txt = format_speed(speed)
+            th_txt = f" ({threads}线程)" if threads > 1 else ""
+            if total > 0:
+                pct = min(0.82, (done / total) * 0.82)
+                pct_int = min(100, int(done * 100 / total))
+                eta_txt = ""
+                if speed > 1024 and done < total:
+                    eta_txt = f" · 剩余约 {format_eta((total - done) / speed)}"
+                set_ui(
+                    pct,
+                    f"正在下载更新包{th_txt}… {format_size(done)} / {format_size(total)} ({pct_int}%) · {speed_txt}{eta_txt}",
+                )
+            else:
+                set_ui(0.2, f"正在下载更新包… {format_size(done)} · {speed_txt}")
+
+        def stream_single(resp) -> str:
+            hdr_total = int(resp.headers.get("Content-Length") or 0)
+            if hdr_total > 0:
+                with progress_lock:
+                    state["total"] = hdr_total
+            sha = hashlib.sha256()
+            with open(zip_path, "wb") as out_f:
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    sha.update(chunk)
+                    report_progress(len(chunk))
+            report_progress(0, force=True)
+            return sha.hexdigest().upper()
+
+        # 小文件直接单流下载
+        if expected_total <= 2 * 1024 * 1024:
+            req = urllib.request.Request(download_url, headers={"User-Agent": ua})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return stream_single(resp)
+
+        # 发送首段 Range 请求（零额外 HEAD 探测，不浪费服务端下载次数）
+        part0_end = max(1024 * 1024, expected_total // 3) - 1
+        req0 = urllib.request.Request(
+            download_url,
+            headers={"User-Agent": ua, "Range": f"bytes=0-{part0_end}"},
+        )
+        resp0 = urllib.request.urlopen(req0, timeout=60)
+        status0 = getattr(resp0, "status", None) or resp0.getcode()
+
+        if status0 != 206:
+            with resp0:
+                return stream_single(resp0)
+
+        # 解析 Content-Range 获取准确总大小
+        cr = str(resp0.headers.get("Content-Range") or "")
+        m_cr = re.search(r"bytes\s+\d+-(\d+)/(\d+)", cr)
+        if m_cr:
+            actual_part0_end = int(m_cr.group(1))
+            total_size = int(m_cr.group(2))
+        else:
+            actual_part0_end = part0_end
+            total_size = expected_total
+
+        with progress_lock:
+            state["total"] = total_size
+
+        # 根据服务端限额响应头智能决定并发数（绝不主动触发限速）
+        limit_hdr = resp0.headers.get("x-pet-download-limit")
+        used_hdr = resp0.headers.get("x-pet-download-used")
+        throttled_hdr = str(resp0.headers.get("x-pet-throttled") or "0").strip()
+        if limit_hdr is not None and used_hdr is not None:
+            try:
+                remaining = max(0, int(limit_hdr) - int(used_hdr))
+            except ValueError:
+                remaining = 0
+            extra_threads = 1 if (throttled_hdr == "1" or remaining <= 0) else min(3, remaining)
+        else:
+            extra_threads = 3  # 无次数限制时总计 4 线程并发
+
+        ranges: List[Tuple[int, int, int]] = [(0, 0, actual_part0_end)]
+        rem_start = actual_part0_end + 1
+        if rem_start < total_size:
+            rem_bytes = total_size - rem_start
+            n_extra = max(1, min(extra_threads, rem_bytes))
+            step = rem_bytes // n_extra
+            for i in range(n_extra):
+                s = rem_start + i * step
+                e = (total_size - 1) if i == n_extra - 1 else (s + step - 1)
+                ranges.append((i + 1, s, e))
+
+        with progress_lock:
+            state["threads"] = len(ranges)
+
+        parts_dir = work_dir / "parts"
+        parts_dir.mkdir(parents=True, exist_ok=True)
+        part_paths = {idx: parts_dir / f"part_{idx}.bin" for idx, _, _ in ranges}
+
+        def download_part(idx: int, start: int, end: int, initial_resp=None):
+            target = part_paths[idx]
+            expected_len = end - start + 1
+            got = 0
+            resp = initial_resp
+            last_err: Optional[Exception] = None
+
+            for attempt in range(3):
+                try:
+                    if resp is None:
+                        cur_start = start + got
+                        req = urllib.request.Request(
+                            download_url,
+                            headers={"User-Agent": ua, "Range": f"bytes={cur_start}-{end}"},
+                        )
+                        resp = urllib.request.urlopen(req, timeout=60)
+                        st = getattr(resp, "status", None) or resp.getcode()
+                        if st != 206:
+                            raise RuntimeError(f"分块 {idx} 未返回 206 Partial Content (HTTP {st})")
+
+                    mode = "ab" if got > 0 else "wb"
+                    with resp, open(target, mode) as out_f:
+                        while got < expected_len:
+                            chunk = resp.read(min(256 * 1024, expected_len - got))
+                            if not chunk:
+                                break
+                            out_f.write(chunk)
+                            got += len(chunk)
+                            report_progress(len(chunk))
+                    resp = None
+
+                    if got == expected_len:
+                        return
+                    last_err = RuntimeError(f"分块 {idx} 读取不完整 ({got}/{expected_len})")
+                except Exception as exc:
+                    last_err = exc
+                    if resp is not None:
+                        try:
+                            resp.close()
+                        except Exception:
+                            pass
+                        resp = None
+                    if attempt < 2:
+                        time.sleep(0.8 * (attempt + 1))
+
+            raise last_err or RuntimeError(f"分块 {idx} 下载失败")
+
+        with ThreadPoolExecutor(max_workers=len(ranges)) as pool:
+            futures = []
+            for idx, start, end in ranges:
+                init_r = resp0 if idx == 0 else None
+                futures.append(pool.submit(download_part, idx, start, end, init_r))
+            for fut in as_completed(futures):
+                fut.result()
+
+        report_progress(0, force=True)
+        set_ui(0.84, "下载完成，正在合并并校验文件完整性…")
+
+        sha = hashlib.sha256()
+        written = 0
+        with open(zip_path, "wb") as dst_f:
+            for idx, _, _ in ranges:
+                p = part_paths[idx]
+                with open(p, "rb") as src_f:
+                    while True:
+                        buf = src_f.read(1024 * 1024)
+                        if not buf:
+                            break
+                        dst_f.write(buf)
+                        sha.update(buf)
+                        written += len(buf)
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
+
+        if written != total_size:
+            raise RuntimeError(f"更新包合并大小异常 ({written} / {total_size})")
+        return sha.hexdigest().upper()
+
     def _start_download_and_install(
         self,
         manifest: Dict,
@@ -390,6 +624,7 @@ class PetUpdater:
 
         download_url = urllib.parse.urljoin(self.update_url, rel_url)
         expected_sha = str(portable.get("sha256") or "").strip().upper()
+        expected_total = int(portable.get("sizeBytes") or 0)
         self._downloading = True
 
         def set_ui(pct: float, msg: str):
@@ -407,31 +642,18 @@ class PetUpdater:
                 work_dir.mkdir(parents=True, exist_ok=True)
                 zip_path = work_dir / "update_package.zip"
 
-                set_ui(0.02, f"正在下载：{download_url}")
-                req = urllib.request.Request(
-                    download_url,
-                    headers={"User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) XiaozhiyuPet/{APP_VERSION}"},
+                set_ui(0.02, f"正在连接服务器下载…")
+                actual_sha = self._download_package(
+                    download_url=download_url,
+                    zip_path=zip_path,
+                    work_dir=work_dir,
+                    expected_total=expected_total,
+                    set_ui=set_ui,
                 )
-                sha = hashlib.sha256()
-                with urllib.request.urlopen(req, timeout=60) as resp, open(zip_path, "wb") as out_f:
-                    total = int(resp.headers.get("Content-Length") or portable.get("sizeBytes") or 0)
-                    done = 0
-                    while True:
-                        chunk = resp.read(256 * 1024)
-                        if not chunk:
-                            break
-                        out_f.write(chunk)
-                        sha.update(chunk)
-                        done += len(chunk)
-                        if total > 0:
-                            pct = min(0.82, (done / total) * 0.82)
-                            set_ui(pct, f"正在下载更新包… {format_size(done)} / {format_size(total)} ({int(done * 100 / total)}%)")
-
-                actual_sha = sha.hexdigest().upper()
                 if expected_sha and actual_sha != expected_sha:
                     raise RuntimeError("更新包 SHA-256 校验不一致，已取消安装以保护本地文件")
 
-                set_ui(0.88, "下载完成，正在解压更新包…")
+                set_ui(0.88, "校验通过，正在解压更新包…")
                 extract_dir = work_dir / "extracted"
                 with zipfile.ZipFile(zip_path, "r") as zf:
                     zf.extractall(extract_dir)
@@ -481,6 +703,8 @@ class PetUpdater:
             ")\r\n"
             ":COPY_NOW\r\n"
             'robocopy %SRC% %DST% /E /R:5 /W:1 /XF pet_save.json pet_notes.json pet_ai_config.json pet_weibo_config.json pet_update_config.json >nul\r\n'
+            'if exist "%DST%\\_internal\\assets" rmdir /s /q "%DST%\\_internal\\assets" >nul 2>&1\r\n'
+            'if exist "%DST%\\_internal\\soundboard" rmdir /s /q "%DST%\\_internal\\soundboard" >nul 2>&1\r\n'
             f"{relaunch_cmd}\r\n"
             "timeout /t 2 /nobreak >nul\r\n"
             f'rmdir /s /q "{work_dir}" >nul 2>&1\r\n'
