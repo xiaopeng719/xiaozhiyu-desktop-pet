@@ -1196,7 +1196,7 @@ class XiaozhiyuPet:
             data_dir=DATA_DIR,
             dispatch=self._dispatch_ui,
             say=self.say,
-            on_quit_for_update=lambda: self.quit_app(immediate=True),
+            on_quit_for_update=self._quit_for_update,
         )
 
         self.tray: Optional[TrayController] = None
@@ -3529,6 +3529,11 @@ class XiaozhiyuPet:
         if exit_ms <= 0:
             self.audio.play_event("startup", fallback_sfx="pop.wav")
         self.ufo_depart_min_end = time.time() + min(6.0, max(2.0, (exit_ms + 250) / 1000.0))
+
+    def _quit_for_update(self):
+        """自动更新覆盖安装前立刻保存并结束整个进程，确保旧版 exe/dll 零残留占用"""
+        self._finalize_quit()
+        os._exit(0)
 
     def _finalize_quit(self):
         if not self.is_quitting:

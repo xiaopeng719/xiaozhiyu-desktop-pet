@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
 一键打包「小只芋桌宠」两个免 Python 的 Windows 发行版：
-1. release_out/XiaozhiyuPet-v2.1.1-Portable-Win64.zip   （解压即用便携版）
-2. release_out/XiaozhiyuPet-v2.1.1-Setup-Win64.exe      （图形化向导安装版）
+1. release_out/XiaozhiyuPet-v2.1.2-Portable-Win64.zip   （解压即用便携版）
+2. release_out/XiaozhiyuPet-v2.1.2-Setup-Win64.exe      （图形化向导安装版）
 """
 
 import shutil
@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
-VERSION = "v2.1.1"
+VERSION = "v2.1.2"
 APP_EXE_NAME = "小只芋桌宠"
 PORTABLE_ZIP_NAME = f"XiaozhiyuPet-{VERSION}-Portable-Win64.zip"
 SETUP_EXE_NAME = f"XiaozhiyuPet-{VERSION}-Setup-Win64"
@@ -96,7 +96,7 @@ def main():
         shutil.copytree(APP_DIR / "soundboard", dst_soundboard)
 
     (portable_dir / "使用说明.txt").write_text(
-        "【小只芋 Windows 桌面宠物 v2.1.1 · 解压即用便携版】\n\n"
+        "【小只芋 Windows 桌面宠物 v2.1.2 · 解压即用便携版】\n\n"
         "1. 直接双击「小只芋桌宠.exe」即可启动（无需安装 Python，首次启动小只芋会开着飞碟空降桌面！）。\n"
         "2. 内置 3 套统一二次元画风造型（天使猫猫 / 亚文化猫耳帽棒球棍 / 冷酷枪女）与 12 套 24 FPS 丝滑透明动图（待机 / 走路 / 拿手柄打游戏 / 各造型专属招牌动作）。\n"
         "3. 右键「🤫 静默模式」或在控制面板/系统托盘中，可自由勾选【🔇 禁言（不主动说话）】、【🔕 完全禁言（点击/互动也不弹气泡）】与【🧍 禁动作（不自主移动/做动作，仅响应手动互动动作）】，学习办公零打扰！\n"
@@ -107,10 +107,10 @@ def main():
         encoding="utf-8",
     )
 
-    # 3. 打包【解压即用便携版 .zip】
+    # 3. 打包【解压即用便携版 .zip】（内层目录使用纯 ASCII 名 XiaozhiyuPet，兼容旧版客户端自动更新）
     portable_zip = RELEASE_DIR / PORTABLE_ZIP_NAME
     print(f"\n==> 生成解压即用便携版: {portable_zip}", flush=True)
-    zip_dir(portable_dir, portable_zip, root_prefix="小只芋桌宠")
+    zip_dir(portable_dir, portable_zip, root_prefix="XiaozhiyuPet")
 
     # 4. 生成给安装向导内嵌的 payload.zip（根目录直接为程序文件）
     payload_zip = INST_BUILD_DIR / "payload.zip"

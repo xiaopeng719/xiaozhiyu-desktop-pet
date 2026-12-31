@@ -28,7 +28,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from pet_ui import THEME, CardFrame, PillButton, PillProgressBar, apply_window_theme, get_dpi
 
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 DEFAULT_UPDATE_URL = "https://xzy.loc.cc/downloads/version.json"
 UPDATE_POLL_INTERVAL_MS = 6 * 60 * 60 * 1000  # 每 6 小时定期检查一次
 
@@ -679,39 +679,126 @@ class PetUpdater:
         threading.Thread(target=worker, daemon=True).start()
 
     def _launch_apply_script(self, payload_root: Path, work_dir: Path):
+        """
+        使用 UTF-8 BOM PowerShell 隐藏脚本执行覆盖更新与重启：
+        - 原生完整支持中文路径与中文 exe 名（彻底解决 cmd.exe 按 GBK 解析 UTF-8 吃掉引号/点号的问题）
+        - 仅传 CREATE_NO_WINDOW + -WindowStyle Hidden + DEVNULL，绝不弹出黑框或 Windows Terminal
+        - 优雅等待旧进程退出，超时自动强停以释放文件锁，逐文件带重试覆盖并保护用户配置，完成后自动重启
+        """
         pid = os.getpid()
         target_dir = self.app_dir
         is_frozen = bool(getattr(sys, "frozen", False))
 
+        def _ps_quote(val: str) -> str:
+            return "'" + str(val).replace("'", "''") + "'"
+
         if is_frozen:
-            relaunch_cmd = f'start "" "{target_dir / Path(sys.executable).name}"'
+            exe_path = str(target_dir / Path(sys.executable).name)
+            relaunch_ps = f"Start-Process -FilePath {_ps_quote(exe_path)} -WorkingDirectory $DstDir"
         else:
-            relaunch_cmd = f'start "" "{sys.executable}" "{target_dir / "xiaozhiyu_pet.py"}"'
+            py_exe = str(sys.executable)
+            script_path = str(target_dir / "xiaozhiyu_pet.py")
+            relaunch_ps = (
+                f"Start-Process -FilePath {_ps_quote(py_exe)} "
+                f"-ArgumentList @({_ps_quote(script_path)}) -WorkingDirectory $DstDir"
+            )
 
-        bat_path = work_dir / "apply_update.bat"
-        bat_content = (
-            "@echo off\r\n"
-            "chcp 65001 >nul\r\n"
-            "setlocal\r\n"
-            f"set PID={pid}\r\n"
-            f'set SRC="{payload_root}"\r\n'
-            f'set DST="{target_dir}"\r\n'
-            "for /L %%i in (1,1,20) do (\r\n"
-            '  tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul\r\n'
-            "  if errorlevel 1 goto :COPY_NOW\r\n"
-            "  timeout /t 1 /nobreak >nul\r\n"
-            ")\r\n"
-            ":COPY_NOW\r\n"
-            'robocopy %SRC% %DST% /E /R:5 /W:1 /XF pet_save.json pet_notes.json pet_ai_config.json pet_weibo_config.json pet_update_config.json >nul\r\n'
-            'if exist "%DST%\\_internal\\assets" rmdir /s /q "%DST%\\_internal\\assets" >nul 2>&1\r\n'
-            'if exist "%DST%\\_internal\\soundboard" rmdir /s /q "%DST%\\_internal\\soundboard" >nul 2>&1\r\n'
-            f"{relaunch_cmd}\r\n"
-            "timeout /t 2 /nobreak >nul\r\n"
-            f'rmdir /s /q "{work_dir}" >nul 2>&1\r\n'
+        ps1_path = work_dir / "apply_update.ps1"
+        ps1_content = "\r\n".join([
+            "$ErrorActionPreference = 'Stop'",
+            f"$OldPid = {pid}",
+            f"$SrcDir = {_ps_quote(str(payload_root))}",
+            f"$DstDir = {_ps_quote(str(target_dir))}",
+            f"$WorkDir = {_ps_quote(str(work_dir))}",
+            "$Protected = @('pet_save.json','pet_notes.json','pet_ai_config.json','pet_weibo_config.json','pet_update_config.json')",
+            "",
+            "# 1. 等待旧进程退出（最多 8 秒，超时强制结束释放文件锁）",
+            "for ($i = 0; $i -lt 16; $i++) {",
+            "    if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }",
+            "    Start-Sleep -Milliseconds 500",
+            "}",
+            "if (Get-Process -Id $OldPid -ErrorAction SilentlyContinue) {",
+            "    Stop-Process -Id $OldPid -Force -ErrorAction SilentlyContinue",
+            "    Start-Sleep -Milliseconds 600",
+            "}",
+            "",
+            "# 2. 递归覆盖复制全部更新文件（保护用户个人存档，单文件失败自动重试）",
+            "$copyFailed = $false",
+            "try {",
+            "    if (-not (Test-Path -LiteralPath $DstDir)) { New-Item -ItemType Directory -Path $DstDir -Force | Out-Null }",
+            "    $srcFull = (Resolve-Path -LiteralPath $SrcDir).Path.TrimEnd('\\')",
+            "    Get-ChildItem -LiteralPath $srcFull -Recurse -Force | ForEach-Object {",
+            "        $rel = $_.FullName.Substring($srcFull.Length).TrimStart('\\')",
+            "        if (-not $rel) { return }",
+            "        $destPath = Join-Path $DstDir $rel",
+            "        if ($_.PSIsContainer) {",
+            "            if (-not (Test-Path -LiteralPath $destPath)) {",
+            "                New-Item -ItemType Directory -Path $destPath -Force | Out-Null",
+            "            }",
+            "        } else {",
+            "            if ($Protected -contains $_.Name.ToLowerInvariant()) { return }",
+            "            $destParent = Split-Path -Path $destPath -Parent",
+            "            if ($destParent -and -not (Test-Path -LiteralPath $destParent)) {",
+            "                New-Item -ItemType Directory -Path $destParent -Force | Out-Null",
+            "            }",
+            "            $ok = $false",
+            "            for ($try = 1; $try -le 6; $try++) {",
+            "                try {",
+            "                    Copy-Item -LiteralPath $_.FullName -Destination $destPath -Force",
+            "                    $ok = $true",
+            "                    break",
+            "                } catch {",
+            "                    Start-Sleep -Milliseconds (300 * $try)",
+            "                }",
+            "            }",
+            "            if (-not $ok) { throw \"Failed to copy $rel\" }",
+            "        }",
+            "    }",
+            "    # 清理旧版 _internal 重复资源目录",
+            "    foreach ($dup in @('_internal\\assets', '_internal\\soundboard')) {",
+            "        $dupPath = Join-Path $DstDir $dup",
+            "        if (Test-Path -LiteralPath $dupPath) {",
+            "            Remove-Item -LiteralPath $dupPath -Recurse -Force -ErrorAction SilentlyContinue",
+            "        }",
+            "    }",
+            "} catch {",
+            "    $copyFailed = $true",
+            "    $_ | Out-String | Set-Content -LiteralPath (Join-Path $WorkDir 'update_error.log') -Encoding UTF8",
+            "}",
+            "",
+            "# 3. 重新启动新版小只芋桌宠",
+            "try {",
+            f"    {relaunch_ps}",
+            "} catch {",
+            "    $copyFailed = $true",
+            "    $_ | Out-String | Add-Content -LiteralPath (Join-Path $WorkDir 'update_error.log') -Encoding UTF8",
+            "}",
+            "",
+            "# 4. 清理临时目录（若出错则保留 update_error.log 供排查）",
+            "if (-not $copyFailed) {",
+            "    Start-Sleep -Seconds 2",
+            "    Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue",
+            "}",
+            "",
+        ])
+        # 必须带 UTF-8 BOM (utf-8-sig)，Windows PowerShell 5.1 才能 100% 正确识别中文路径
+        ps1_path.write_text(ps1_content, encoding="utf-8-sig")
+
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        subprocess.Popen(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                str(ps1_path),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creation_flags,
+            close_fds=True,
         )
-        bat_path.write_text(bat_content, encoding="utf-8")
-
-        creation_flags = 0
-        if os.name == "nt":
-            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-        subprocess.Popen(["cmd.exe", "/c", str(bat_path)], creationflags=creation_flags, close_fds=True)
